@@ -135,11 +135,12 @@ fn main() {
                     std::process::exit(1);
                 };
                 let mut store = PackStore::open(data_dir);
-                match store.import_source(&PathBuf::from(src), None, port as u32, false) {
+                let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                match store.import_source(&PathBuf::from(src), None, port as u32, false, gdir.as_deref()) {
                     Ok(meta) => {
-                        if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                        if let Some(gd) = gdir {
                             if let Some(d) = store.active_dict_bin() {
-                                let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), port as u32);
+                                let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), port as u32);
                             }
                         }
                         println!("OK: {} ({} пар, {} КБ)", meta.name, meta.pairs, meta.bytes / 1024);
@@ -153,11 +154,12 @@ fn main() {
             }
             "--rebuild" => {
                 let mut store = PackStore::open(data_dir);
-                match store.rebuild_active(port as u32) {
+                let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                match store.rebuild_active(port as u32, gdir.as_deref()) {
                     Ok(stats) => {
-                        if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                        if let Some(gd) = gdir {
                             if let Some(d) = store.active_dict_bin() {
-                                let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), port as u32);
+                                let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), port as u32);
                             }
                         }
                         println!("OK: пересобран dict.bin ({} пар, {} КБ)", stats.pairs, stats.bytes / 1024);

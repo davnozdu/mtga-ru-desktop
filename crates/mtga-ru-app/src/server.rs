@@ -1,7 +1,6 @@
 //! Local HTTP server & REST API powering both the simple Desktop GUI and the SteamOS Decky Loader plugin.
 
 use std::fs;
-use std::io::Read;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +12,7 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use mtga_ru_core::{
     cards::{self, ExportOptions},
     compiler,
-    llm::{self, LlmConfig, TranslateProgress},
+    llm::{self, TranslateProgress},
     packs::PackStore,
     patcher, rules, updater, APP_VERSION,
 };
@@ -219,11 +218,12 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             }
             let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
             let mut store = st.store.lock().unwrap();
-            match store.import_source(&PathBuf::from(&b.path), None, st.port as u32, b.merge) {
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+            match store.import_source(&PathBuf::from(&b.path), None, st.port as u32, b.merge, gdir.as_deref()) {
                 Ok(meta) => {
-                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    if let Some(gd) = gdir {
                         if let Some(d) = store.active_dict_bin() {
-                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
                     ok_msg(format!("Словарь «{}» собран: {} пар ({} КБ)", meta.name, meta.pairs, meta.bytes / 1024))
@@ -237,7 +237,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 .headers()
                 .iter()
                 .find(|h| h.field.equiv("X-Filename"))
-                .map(|h| h.value.as_str().to_string())
+                .map(|h| url_decode(h.value.as_str()))
                 .unwrap_or_else(|| "archive.zip".to_string());
             let safe = PathBuf::from(&fname)
                 .file_name()
@@ -249,6 +249,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 return err_msg(400, "Пустой файл");
             }
             let mut store = st.store.lock().unwrap();
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
             let up_dir = store.data_dir.join("uploads");
             let _ = fs::create_dir_all(&up_dir);
             let tmp_path = up_dir.join(&safe);
@@ -256,13 +257,13 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 return err_msg(500, "Не удалось сохранить загруженный файл");
             }
             let merge = query.contains("merge=1");
-            let res = store.import_source(&tmp_path, Some(&safe), st.port as u32, merge);
+            let res = store.import_source(&tmp_path, Some(&safe), st.port as u32, merge, gdir.as_deref());
             let _ = fs::remove_file(&tmp_path);
             match res {
                 Ok(meta) => {
-                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    if let Some(gd) = gdir {
                         if let Some(d) = store.active_dict_bin() {
-                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
                     ok_msg(format!("Загружен и собран «{}»: {} пар ({} КБ)", meta.name, meta.pairs, meta.bytes / 1024))
@@ -302,11 +303,12 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
 
         (Method::Post, "/api/packs/rebuild") => {
             let mut store = st.store.lock().unwrap();
-            match store.rebuild_active(st.port as u32) {
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+            match store.rebuild_active(st.port as u32, gdir.as_deref()) {
                 Ok(stats) => {
-                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    if let Some(gd) = gdir {
                         if let Some(d) = store.active_dict_bin() {
-                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
                     ok_msg(format!("Словарь пересобран: {} пар ({} КБ)", stats.pairs, stats.bytes / 1024))
@@ -377,11 +379,12 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             struct Body { en: String, ru: String }
             let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
             let mut store = st.store.lock().unwrap();
-            match store.upsert_pairs(&[(b.en, b.ru)], st.port as u32) {
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+            match store.upsert_pairs(&[(b.en, b.ru)], st.port as u32, gdir.as_deref()) {
                 Ok(stats) => {
-                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    if let Some(gd) = gdir {
                         if let Some(d) = store.active_dict_bin() {
-                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
                     ok_msg(format!("Сохранено! Словарь пересобран ({} пар)", stats.pairs))
@@ -453,8 +456,9 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             std::thread::spawn(move || {
                 llm::run_translation(cfg, items, stop, prog, move |batch| {
                     let mut store = st_clone.store.lock().unwrap();
-                    if store.upsert_pairs(&batch, st_clone.port as u32).is_ok() {
-                        if let Some(gd) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    let gd = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                    if store.upsert_pairs(&batch, st_clone.port as u32, gd.as_deref()).is_ok() {
+                        if let Some(gd) = gd {
                             if let Some(d) = store.active_dict_bin() {
                                 let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st_clone.port as u32);
                             }
@@ -541,11 +545,12 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 b.url.trim().to_string()
             };
             let tok = store.config.dict_sync_token.clone();
-            match store.pull_from_url(&url, &tok, b.merge, st.port as u32) {
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+            match store.pull_from_url(&url, &tok, b.merge, st.port as u32, gdir.as_deref()) {
                 Ok(meta) => {
-                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                    if let Some(gd) = gdir {
                         if let Some(d) = store.active_dict_bin() {
-                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
                     ok_msg(format!(

@@ -42,10 +42,8 @@ pub struct AppConfig {
 }
 
 pub fn default_sync_url() -> String {
-    format!(
-        "https://github.com/{}/releases/latest/download/dict-master.zip",
-        crate::GITHUB_REPO
-    )
+    "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip"
+        .to_string()
 }
 
 impl Default for AppConfig {
@@ -175,6 +173,7 @@ impl PackStore {
         display_name: Option<&str>,
         port: u32,
         merge: bool,
+        game_dir: Option<&Path>,
     ) -> Result<PackMeta, String> {
         let name = display_name
             .map(|s| s.to_string())
@@ -182,7 +181,7 @@ impl PackStore {
         let (new_pairs, files) = compiler::load_pairs_from_source(src)?;
 
         if merge && !self.config.active_pack.is_empty() {
-            let stats = self.upsert_pairs(&new_pairs, port)?;
+            let stats = self.upsert_pairs(&new_pairs, port, game_dir)?;
             let slug = self.config.active_pack.clone();
             let meta = self.config.packs.get(&slug).cloned().unwrap_or(PackMeta {
                 slug,
@@ -204,8 +203,9 @@ impl PackStore {
         let json_txt = serde_json::to_string(&map).map_err(|e| e.to_string())?;
         fs::write(pdir.join("pack.json"), json_txt).map_err(|e| e.to_string())?;
 
+        let expanded = crate::cards::expand_for_runtime(&new_pairs, game_dir);
         let stats = compiler::compile_pairs_to_file(
-            &new_pairs,
+            &expanded,
             &pdir.join("dict.bin"),
             self.config.flags(),
             port,
@@ -226,8 +226,8 @@ impl PackStore {
         Ok(meta)
     }
 
-    /// Rebuilds `dict.bin` from `pack.json` of the active pack (e.g. after manual edits or LLM updates).
-    pub fn rebuild_active(&mut self, port: u32) -> Result<CompileStats, String> {
+    /// Rebuilds `dict.bin` from `pack.json` of the active pack (automatically expanding `{oX}` and `CARDNAME`).
+    pub fn rebuild_active(&mut self, port: u32, game_dir: Option<&Path>) -> Result<CompileStats, String> {
         let slug = self.config.active_pack.clone();
         if slug.is_empty() {
             return Err("Нет активного пака перевода".into());
@@ -235,6 +235,7 @@ impl PackStore {
         let pdir = self.pack_dir(&slug);
         let map = self.load_active_pairs();
         let pairs: Vec<(String, String)> = map.into_iter().collect();
+        let expanded = crate::cards::expand_for_runtime(&pairs, game_dir);
         let files = self
             .config
             .packs
@@ -242,7 +243,7 @@ impl PackStore {
             .map(|m| m.files.clone())
             .unwrap_or_default();
         let stats = compiler::compile_pairs_to_file(
-            &pairs,
+            &expanded,
             &pdir.join("dict.bin"),
             self.config.flags(),
             port,
@@ -259,9 +260,13 @@ impl PackStore {
     }
 
     /// Merges new/edited `(en, ru)` pairs into the active pack and rebuilds `dict.bin`.
-    pub fn upsert_pairs(&mut self, updates: &[(String, String)], port: u32) -> Result<CompileStats, String> {
+    pub fn upsert_pairs(
+        &mut self,
+        updates: &[(String, String)],
+        port: u32,
+        game_dir: Option<&Path>,
+    ) -> Result<CompileStats, String> {
         if self.config.active_pack.is_empty() {
-            // Create a default pack if none exists yet
             let slug = "custom".to_string();
             let pdir = self.pack_dir(&slug);
             fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
@@ -292,7 +297,7 @@ impl PackStore {
         }
         let json_txt = serde_json::to_string(&map).map_err(|e| e.to_string())?;
         fs::write(pdir.join("pack.json"), json_txt).map_err(|e| e.to_string())?;
-        self.rebuild_active(port)
+        self.rebuild_active(port, game_dir)
     }
 
     pub fn delete_pack(&mut self, slug: &str) -> Result<(), String> {
@@ -340,7 +345,14 @@ impl PackStore {
     }
 
     /// Downloads a translation archive from GitHub Releases or custom server/LAN URL and imports it.
-    pub fn pull_from_url(&mut self, url: &str, token: &str, merge: bool, port: u32) -> Result<PackMeta, String> {
+    pub fn pull_from_url(
+        &mut self,
+        url: &str,
+        token: &str,
+        merge: bool,
+        port: u32,
+        game_dir: Option<&Path>,
+    ) -> Result<PackMeta, String> {
         use std::io::Read;
         use std::time::Duration;
 
@@ -384,7 +396,7 @@ impl PackStore {
         let _ = fs::create_dir_all(&dl_dir);
         let tmp_path = dl_dir.join(&fname);
         fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-        let res = self.import_source(&tmp_path, Some(&fname), port, merge);
+        let res = self.import_source(&tmp_path, Some(&fname), port, merge, game_dir);
         let _ = fs::remove_file(&tmp_path);
         res
     }

@@ -8,10 +8,103 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 use crate::rules;
+
+static MANA_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+
+/// Converts `{o8}`, `{oT}`, `{oW/P}` into MTGA's TMP sprite tag `<sprite="SpriteSheet_ManaIcons" name="x8" color="#FFFFFF">`.
+pub fn mana_to_sprite(s: &str) -> String {
+    if !s.contains("{o") {
+        return s.to_string();
+    }
+    let re = MANA_TOKEN_RE.get_or_init(|| Regex::new(r"\{o([A-Za-z0-9/]+)\}").unwrap());
+    re.replace_all(s, |caps: &regex::Captures| {
+        let code = caps[1].replace('/', "");
+        format!(r##"<sprite="SpriteSheet_ManaIcons" name="x{}" color="#FFFFFF">"##, code)
+    })
+    .into_owned()
+}
+
+/// Expands raw `{oX}` mana tokens and `CARDNAME` ability templates (using `Raw_CardDatabase_*.mtga`)
+/// into runtime-ready rendered `(key, value)` pairs for `dict.bin`.
+pub fn expand_for_runtime(
+    base_pairs: &[(String, String)],
+    game_dir: Option<&Path>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::with_capacity(base_pairs.len() + 24_000);
+    let mut lookup = HashMap::<&str, &str>::with_capacity(base_pairs.len());
+    let mut seen_extra = HashSet::<String>::new();
+
+    for (k, v) in base_pairs {
+        out.push((k.clone(), v.clone()));
+        lookup.insert(k.as_str(), v.as_str());
+    }
+
+    // 1. Expand `{oX}` -> `<sprite="SpriteSheet_ManaIcons" name="xX" color="#FFFFFF">`
+    for (k, v) in base_pairs {
+        if k.starts_with(rules::REGEX_PREFIX) || !k.contains("{o") {
+            continue;
+        }
+        let nk = mana_to_sprite(k);
+        if !lookup.contains_key(nk.as_str()) && seen_extra.insert(nk.clone()) {
+            out.push((nk, mana_to_sprite(v)));
+        }
+    }
+
+    // 2. Expand `CARDNAME` abilities per card using Raw_CardDatabase_*.mtga
+    let Some(gdir) = game_dir else { return out };
+    let Some(db_path) = find_card_db(gdir) else { return out };
+    let Some(conn) = open_ro(&db_path) else { return out };
+
+    let mut ab_texts: HashMap<i64, Vec<String>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT a.Id, l.Loc FROM Abilities a JOIN Localizations_enUS l ON l.LocId = a.TextId WHERE l.Formatted IN (0, 1)",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+            for (aid, loc) in rows.flatten() {
+                if loc.contains("CARDNAME") && lookup.contains_key(loc.as_str()) {
+                    ab_texts.entry(aid).or_default().push(loc);
+                }
+            }
+        }
+    }
+    if ab_texts.is_empty() {
+        return out;
+    }
+
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT l.Loc, cd.AbilityIds FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.TitleId WHERE cd.AbilityIds IS NOT NULL AND cd.AbilityIds <> ''",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            for (title_en, abids) in rows.flatten() {
+                if title_en.is_empty() {
+                    continue;
+                }
+                let title_ru = lookup.get(title_en.as_str()).copied().unwrap_or(title_en.as_str());
+                for part in abids.replace(['[', ']'], "").split(',') {
+                    let id_str = part.split(':').next().unwrap_or("").trim();
+                    let Ok(aid) = id_str.parse::<i64>() else { continue };
+                    let Some(texts) = ab_texts.get(&aid) else { continue };
+                    for t_en in texts {
+                        let Some(&t_ru) = lookup.get(t_en.as_str()) else { continue };
+                        let ek = mana_to_sprite(&t_en.replace("CARDNAME", &title_en));
+                        if !lookup.contains_key(ek.as_str()) && seen_extra.insert(ek.clone()) {
+                            let ev = mana_to_sprite(&t_ru.replace("CARDNAME", title_ru));
+                            out.push((ek, ev));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CardEntry {
