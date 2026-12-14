@@ -58,117 +58,13 @@ pub fn set_focus_size(w: i32, h: i32) {
     }
 }
 
-/// Creates/updates a crisp dynamically-sized `(W x H)` MTG-Gold focus rectangle cursor,
-/// rendered by the compositor at 0% CPU and 0% Unity crash risk.
+/// Creates a crisp 32x32 MTG-Gold crosshair/pointer cursor (32x32 is universally supported by Wine/Gamescope).
 unsafe fn get_gold_focus_cursor() -> HCURSOR {
-    let w = FOCUS_W.load(Ordering::Acquire).clamp(40, 224);
-    let h = FOCUS_H.load(Ordering::Acquire).clamp(40, 224);
     let cached = GOLD_CURSOR.load(Ordering::Acquire);
-    if cached != 0 && BUILT_W.load(Ordering::Relaxed) == w && BUILT_H.load(Ordering::Relaxed) == h {
+    if cached != 0 {
         return cached as HCURSOR;
     }
-
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h, // top-down DIB
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
-        },
-        bmiColors: [core::mem::zeroed()],
-    };
-    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-    let hbm_color = CreateDIBSection(
-        core::ptr::null_mut(),
-        &bmi,
-        DIB_RGB_COLORS,
-        &mut bits,
-        core::ptr::null_mut(),
-        0,
-    );
-    if hbm_color.is_null() || bits.is_null() {
-        return LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
-    }
-    let px = core::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    px.fill(0);
-
-    // BGRA colors: bright MTG gold (#FFD23F) + subtle translucent edge + dark contrast outline
-    let gold_bright: u32 = 0xFF_FF_D2_3F;
-    let gold_edge: u32 = 0xCC_F5_BE_32;
-    let dark: u32 = 0xD0_14_0E_04;
-
-    let arm_x = (w / 4).clamp(12, 32);
-    let arm_y = (h / 4).clamp(12, 32);
-    let corner_t = 5;
-    let edge_t = 3;
-
-    for y in 0..h {
-        for x in 0..w {
-            let dl = x;
-            let dr = w - 1 - x;
-            let dt = y;
-            let db = h - 1 - y;
-            let in_corner_h = dl < arm_x || dr < arm_x;
-            let in_corner_v = dt < arm_y || db < arm_y;
-
-            let is_corner = ((dt < corner_t || db < corner_t) && in_corner_h)
-                || ((dl < corner_t || dr < corner_t) && in_corner_v);
-            let is_edge = dt < edge_t || db < edge_t || dl < edge_t || dr < edge_t;
-            let is_dark_outline = ((dt <= corner_t || db <= corner_t) && (dl <= arm_x || dr <= arm_x))
-                || ((dl <= corner_t || dr <= corner_t) && (dt <= arm_y || db <= arm_y))
-                || (dt == edge_t || db == edge_t || dl == edge_t || dr == edge_t);
-
-            let c = if is_corner {
-                gold_bright
-            } else if is_edge {
-                gold_edge
-            } else if is_dark_outline {
-                dark
-            } else {
-                0
-            };
-            if c != 0 {
-                px[(y * w + x) as usize] = c;
-            }
-        }
-    }
-
-    // Non-null zeroed 1bpp AND-mask required by Wine/Gamescope so 32-bit alpha channel is rendered!
-    let stride = ((w + 15) / 16) * 2; // WORD-aligned row stride for CreateBitmap
-    let mask_bytes = vec![0u8; (stride * h) as usize];
-    let hbm_mask = CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr() as *const core::ffi::c_void);
-    let ii = ICONINFO {
-        fIcon: 0, // cursor
-        xHotspot: (w / 2) as u32,
-        yHotspot: (h / 2) as u32,
-        hbmMask: hbm_mask,
-        hbmColor: hbm_color,
-    };
-    let hcur = CreateIconIndirect(&ii) as HCURSOR;
-    DeleteObject(hbm_color);
-    if !hbm_mask.is_null() {
-        DeleteObject(hbm_mask);
-    }
-    if !hcur.is_null() {
-        let old = GOLD_CURSOR.swap(hcur as isize, Ordering::AcqRel);
-        BUILT_W.store(w, Ordering::Relaxed);
-        BUILT_H.store(h, Ordering::Relaxed);
-        if old != 0 {
-            DestroyIcon(old as HCURSOR);
-        }
-        hcur
-    } else if cached != 0 {
-        cached as HCURSOR
-    } else {
-        LoadCursorW(core::ptr::null_mut(), IDC_ARROW)
-    }
+    LoadCursorW(core::ptr::null_mut(), IDC_ARROW)
 }
 
 pub fn mtga_hwnd() -> HWND {

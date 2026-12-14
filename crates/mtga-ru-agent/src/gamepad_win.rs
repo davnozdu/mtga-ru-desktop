@@ -31,9 +31,9 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
@@ -185,13 +185,28 @@ unsafe fn tap_key(hwnd: HWND, vk: u16) {
     send_key(hwnd, vk, true);
 }
 
-/// Moves both Win32 screen cursor AND posts WM_MOUSEMOVE directly to Unity HWND so hover highlights work under Gamescope!
+/// Moves Win32 cursor, wakes Gamescope cursor via MOUSEEVENTF_MOVE, and posts WM_MOUSEMOVE to Unity HWND.
 unsafe fn move_client(hwnd: HWND, cx: f32, cy: f32) {
     let ix = cx as i32;
     let iy = cy as i32;
     let mut pt = POINT { x: ix, y: iy };
     ClientToScreen(hwnd, &mut pt);
     SetCursorPos(pt.x, pt.y);
+    // Wake Gamescope's auto-hidden cursor plane with a zero-delta relative move
+    let wake = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    SendInput(1, &wake, core::mem::size_of::<INPUT>() as i32);
     PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(ix, iy));
 }
 
@@ -342,107 +357,53 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0
                     || (repeat_fire && ((b & DPAD_RIGHT) != 0 || (arrows & 8) != 0));
 
-                let nav_dir: u8 = if go_up {
-                    crate::focus_ui::DIR_UP
-                } else if go_down {
-                    crate::focus_ui::DIR_DOWN
-                } else if go_left {
-                    crate::focus_ui::DIR_LEFT
-                } else if go_right {
-                    crate::focus_ui::DIR_RIGHT
-                } else {
-                    0
-                };
-
                 let mut moved = false;
-                let mut used_real_ui = false;
 
-                if nav_dir != 0 {
-                    // 1. Try real Unity UI Selectable snapping (draws exact golden frame around real button!)
-                    let seq = crate::focus_ui::request_nav(nav_dir, nx, ny);
-                    for _ in 0..7 {
-                        std::thread::sleep(Duration::from_millis(4));
-                        if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
-                            if let Some((rx, ry, rw, rh)) = res {
-                                nx = rx;
-                                ny = ry;
-                                crate::touch_win::set_focus_size(rw as i32, rh as i32);
-                                // Keep nearest row synced for seamless fallback
-                                let mut best_z = 0;
-                                let mut best_d = f32::MAX;
-                                for (zi, &zy) in zone_y.iter().enumerate() {
-                                    let d = (ny - zy).abs();
-                                    if d < best_d {
-                                        best_d = d;
-                                        best_z = zi;
-                                    }
-                                }
-                                zone = best_z;
-                                used_real_ui = true;
-                                moved = true;
-                            }
-                            break;
-                        }
+                // Smooth 8-row navigation (MTGA uses custom IPointerClickHandler buttons, not standard UI.Selectable)
+                if go_down {
+                    if zone + 1 < zone_y.len() {
+                        zone += 1;
                     }
+                    ny = zone_y[zone];
+                    if zone == 7 {
+                        nx = nx.clamp(0.18, 0.90);
+                    }
+                    moved = true;
+                }
+                if go_up {
+                    if zone > 0 {
+                        zone -= 1;
+                    }
+                    ny = zone_y[zone];
+                    if zone == 0 {
+                        nx = TOP_MENU_X[top_idx];
+                    }
+                    moved = true;
+                }
+                if go_left {
+                    if zone == 0 {
+                        top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
+                        nx = TOP_MENU_X[top_idx];
+                    } else {
+                        let step = if zone == 7 { 0.06 } else { 0.08 };
+                        nx = (nx - step).clamp(0.04, 0.96);
+                    }
+                    ny = zone_y[zone];
+                    moved = true;
+                }
+                if go_right {
+                    if zone == 0 {
+                        top_idx = (top_idx + 1) % TOP_MENU_X.len();
+                        nx = TOP_MENU_X[top_idx];
+                    } else {
+                        let step = if zone == 7 { 0.06 } else { 0.08 };
+                        nx = (nx + step).clamp(0.04, 0.96);
+                    }
+                    ny = zone_y[zone];
+                    moved = true;
                 }
 
-                // 2. Fallback to 8-row grid when no Unity UI Selectable exists in that direction (3D board / hand)
-                if nav_dir != 0 && !used_real_ui {
-                    if go_down {
-                        if zone + 1 < zone_y.len() {
-                            zone += 1;
-                        }
-                        ny = zone_y[zone];
-                        if zone == 7 {
-                            nx = nx.clamp(0.18, 0.90);
-                        }
-                        moved = true;
-                    }
-                    if go_up {
-                        if zone > 0 {
-                            zone -= 1;
-                        }
-                        ny = zone_y[zone];
-                        if zone == 0 {
-                            nx = TOP_MENU_X[top_idx];
-                        }
-                        moved = true;
-                    }
-                    if go_left {
-                        if zone == 0 {
-                            top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
-                            nx = TOP_MENU_X[top_idx];
-                        } else {
-                            let step = if zone == 7 { 0.06 } else { 0.08 };
-                            nx = (nx - step).clamp(0.04, 0.96);
-                        }
-                        ny = zone_y[zone];
-                        moved = true;
-                    }
-                    if go_right {
-                        if zone == 0 {
-                            top_idx = (top_idx + 1) % TOP_MENU_X.len();
-                            nx = TOP_MENU_X[top_idx];
-                        } else {
-                            let step = if zone == 7 { 0.06 } else { 0.08 };
-                            nx = (nx + step).clamp(0.04, 0.96);
-                        }
-                        ny = zone_y[zone];
-                        moved = true;
-                    }
-                    if moved {
-                        let (bw, bh) = if zone == 0 {
-                            (136, 56)
-                        } else if zone == 7 {
-                            (128, 176) // tall card frame in hand
-                        } else {
-                            (112, 136) // creature / pack / deck frame
-                        };
-                        crate::touch_win::set_focus_size(bw, bh);
-                    }
-                }
-
-                // Left Stick = Smooth fine cursor (updates nearest row + golden focus box)
+                // Left Stick = Smooth fine cursor
                 let sx = stick_axis(g.thumb_lx);
                 let sy = -stick_axis(g.thumb_ly);
                 if sx != 0.0 || sy != 0.0 {
@@ -458,7 +419,6 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                         }
                     }
                     zone = best_z;
-                    crate::touch_win::set_focus_size(56, 56);
                     moved = true;
                 }
 
