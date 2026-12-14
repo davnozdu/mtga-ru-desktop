@@ -121,6 +121,9 @@ class Plugin:
     async def rebuild_pack(self) -> Dict[str, Any]:
         return self._call("POST", "/api/packs/rebuild")
 
+    async def sync_dict(self, merge: bool = False) -> Dict[str, Any]:
+        return self._call("POST", "/api/sync/pull", {"merge": merge})
+
     async def set_flags(
         self, fit: bool, font_fix: bool, marquee: bool, original: bool, touch_mode: bool
     ) -> Dict[str, Any]:

@@ -33,8 +33,19 @@ pub struct AppConfig {
     #[serde(default)]
     pub touch_mode: bool,
     pub show_orig: bool,
+    #[serde(default = "default_sync_url")]
+    pub dict_sync_url: String,
+    #[serde(default)]
+    pub dict_sync_token: String,
     pub packs: HashMap<String, PackMeta>,
     pub llm: LlmConfig,
+}
+
+pub fn default_sync_url() -> String {
+    format!(
+        "https://github.com/{}/releases/latest/download/dict-master.zip",
+        crate::GITHUB_REPO
+    )
 }
 
 impl Default for AppConfig {
@@ -48,6 +59,8 @@ impl Default for AppConfig {
             original: true,
             touch_mode: cfg!(target_os = "linux"), // On SteamOS (Steam Deck / ROG Ally), touch mode enabled by default
             show_orig: false,
+            dict_sync_url: default_sync_url(),
+            dict_sync_token: String::new(),
             packs: HashMap::new(),
             llm: LlmConfig::default(),
         }
@@ -292,5 +305,87 @@ impl PackStore {
             self.config.active_pack = self.config.packs.keys().next().cloned().unwrap_or_default();
         }
         self.save_config()
+    }
+
+    /// Exports the active translation pack (`pack.json` + `dict.bin`) as a `.zip` archive in memory.
+    pub fn export_active_zip(&self) -> Result<Vec<u8>, String> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        if self.config.active_pack.is_empty() {
+            return Err("Нет активного пака перевода для экспорта".into());
+        }
+        let pdir = self.pack_dir(&self.config.active_pack);
+        let pack_json = pdir.join("pack.json");
+        if !pack_json.is_file() {
+            return Err("Файл pack.json не найден".into());
+        }
+        let mut cursor = Cursor::new(Vec::<u8>::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("pack.json", opts).map_err(|e| e.to_string())?;
+            zw.write_all(&fs::read(&pack_json).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+
+            let dict_bin = pdir.join("dict.bin");
+            if dict_bin.is_file() {
+                zw.start_file("dict.bin", opts).map_err(|e| e.to_string())?;
+                zw.write_all(&fs::read(&dict_bin).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            }
+            zw.finish().map_err(|e| e.to_string())?;
+        }
+        Ok(cursor.into_inner())
+    }
+
+    /// Downloads a translation archive from GitHub Releases or custom server/LAN URL and imports it.
+    pub fn pull_from_url(&mut self, url: &str, token: &str, merge: bool, port: u32) -> Result<PackMeta, String> {
+        use std::io::Read;
+        use std::time::Duration;
+
+        let clean_url = url.trim();
+        if clean_url.is_empty() {
+            return Err("Не указан URL для синхронизации словаря".into());
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout_read(Duration::from_secs(120))
+            .build();
+        let mut req = agent
+            .get(clean_url)
+            .set("User-Agent", &format!("mtga-ru-desktop/{}", crate::APP_VERSION));
+        if !token.trim().is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", token.trim()));
+        }
+        let resp = req
+            .call()
+            .map_err(|e| format!("Не удалось скачать словарь с {}: {}", clean_url, e))?;
+
+        let mut bytes = Vec::new();
+        resp.into_reader()
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Ошибка чтения ответа: {}", e))?;
+        if bytes.is_empty() {
+            return Err("Сервер вернул пустой файл".into());
+        }
+
+        let fname = clean_url
+            .split('?')
+            .next()
+            .unwrap_or(clean_url)
+            .rsplit('/')
+            .next()
+            .filter(|s| s.contains('.'))
+            .unwrap_or("dict-sync.zip")
+            .to_string();
+
+        let dl_dir = self.data_dir.join("uploads");
+        let _ = fs::create_dir_all(&dl_dir);
+        let tmp_path = dl_dir.join(&fname);
+        fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+        let res = self.import_source(&tmp_path, Some(&fname), port, merge);
+        let _ = fs::remove_file(&tmp_path);
+        res
     }
 }

@@ -77,6 +77,7 @@ const launchGame = callable<[], ActionResult>("launch_game");
 const importArchive = callable<[path: string], ActionResult>("import_archive");
 const selectPack = callable<[slug: string], ActionResult>("select_pack");
 const rebuildPack = callable<[], ActionResult>("rebuild_pack");
+const syncDict = callable<[merge: boolean], ActionResult>("sync_dict");
 const setFlags = callable<
   [fit: boolean, font_fix: boolean, marquee: boolean, original: boolean, touch_mode: boolean],
   ActionResult
@@ -239,6 +240,12 @@ function Content() {
             </ButtonItem>
           </PanelSectionRow>
         ))}
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDict(false), "Скачиваю словарь (GitHub / Сервер)...")}>
+            ☁ Обновить словарь (GitHub / Сервер)
+          </ButtonItem>
+        </PanelSectionRow>
 
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => run(rebuildPack, "Пересборка dict.bin...")}>

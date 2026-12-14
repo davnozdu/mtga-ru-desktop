@@ -70,9 +70,21 @@
     <label>Загрузить архив (.zip BepInEx/XUnity, .txt, pack.json, dict.bin):</label>
     <input type="file" id="upfile" accept=".zip,.txt,.json,.bin">
     <div class="chk"><input type="checkbox" id="up-merge" checked> Дополнить текущий перевод (сохранить старые пары и добавить новые поверх)</div>
-    <div style="display:flex;gap:8px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="primary" onclick="uploadFile()">Загрузить и собрать</button>
       <button onclick="post('/api/packs/rebuild')">↻ Пересобрать dict.bin</button>
+      <button onclick="window.location='/api/export.zip'">⇧ Экспорт .zip</button>
+    </div>
+    <hr style="border-color:#21262d;margin:14px 0">
+    <h3 style="font-size:.95rem;margin:0 0 6px">Синхронизация словаря (GitHub / свой сервер / Wi-Fi)</h3>
+    <label>URL архива словаря (GitHub Release, свой сервер или http://IP:8738/api/export.zip):</label>
+    <input id="sync-url" placeholder="https://github.com/davnozdu/mtga-ru-desktop/releases/latest/download/dict-master.zip">
+    <label>Токен доступа (опционально, для приватного репозитория/сервера):</label>
+    <input id="sync-tok" type="password" placeholder="ghp_... (если нужен)">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button onclick="saveSync()">Сохранить источник</button>
+      <button class="primary" onclick="pullSync(false)">☁ Скачать мастер-словарь</button>
+      <button onclick="pullSync(true)">☁ Дополнить текущий (merge)</button>
     </div>
     <h3 style="font-size:.95rem;margin:16px 0 6px">Установленные переводы</h3>
     <div id="packs-list"></div>
@@ -182,6 +194,8 @@ async function refresh(){
   document.getElementById('llm-model').value = ST.llm.model;
   document.getElementById('llm-threads').value = ST.llm.threads;
   document.getElementById('llm-key').placeholder = ST.llm.has_key ? 'Ключ сохранён (введите новый для замены)' : 'sk-...';
+  document.getElementById('sync-url').value = ST.dict_sync_url || '';
+  document.getElementById('sync-tok').placeholder = ST.dict_sync_has_token ? 'Токен сохранён (введите новый для замены)' : 'ghp_... (если нужен)';
   if(ST.llm.progress && ST.llm.progress.last_message) {
     document.getElementById('llm-prog').textContent = ST.llm.progress.last_message;
   }
@@ -223,6 +237,19 @@ async function saveFlags(){
   });
 }
 async function saveGameDir(){ await post('/api/game-dir', {path: document.getElementById('custom-dir').value}); }
+async function saveSync(){
+  await post('/api/sync/config', {
+    url: document.getElementById('sync-url').value,
+    token: document.getElementById('sync-tok').value
+  });
+  document.getElementById('sync-tok').value = '';
+}
+async function pullSync(merge){
+  await post('/api/sync/pull', {
+    url: document.getElementById('sync-url').value,
+    merge
+  });
+}
 function applyPreset(){
   const v = document.getElementById('llm-preset').value;
   if(v !== 'custom') document.getElementById('llm-url').value = v;

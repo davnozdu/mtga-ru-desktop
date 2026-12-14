@@ -138,6 +138,8 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                     "show_orig": store.config.show_orig,
                     "has_card_db": has_card_db,
                     "web_url": format!("http://{}:{}", lan_ip(), st.port),
+                    "dict_sync_url": store.config.dict_sync_url,
+                    "dict_sync_has_token": !store.config.dict_sync_token.trim().is_empty(),
                     "downloads": scan_downloads(),
                     "llm": {
                         "base_url": store.config.llm.base_url,
@@ -484,6 +486,77 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 "MTG Arena не найдена.".into()
             };
             json_resp(200, &serde_json::json!({ "log": txt }))
+        }
+
+        (Method::Get, "/api/export.zip") => {
+            let store = st.store.lock().unwrap();
+            match store.export_active_zip() {
+                Ok(bytes) => Response::from_data(bytes)
+                    .with_header(Header::from_bytes("Content-Type", "application/zip").unwrap())
+                    .with_header(
+                        Header::from_bytes(
+                            "Content-Disposition",
+                            "attachment; filename=\"dict-master.zip\"",
+                        )
+                        .unwrap(),
+                    ),
+                Err(e) => err_msg(400, e),
+            }
+        }
+
+        (Method::Post, "/api/sync/config") => {
+            #[derive(Deserialize)]
+            struct Body {
+                url: String,
+                #[serde(default)]
+                token: String,
+            }
+            let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
+            let mut store = st.store.lock().unwrap();
+            store.config.dict_sync_url = if b.url.trim().is_empty() {
+                mtga_ru_core::packs::default_sync_url()
+            } else {
+                b.url.trim().to_string()
+            };
+            if !b.token.trim().is_empty() {
+                store.config.dict_sync_token = b.token.trim().to_string();
+            }
+            let _ = store.save_config();
+            ok_msg("Источник синхронизации словаря сохранён")
+        }
+
+        (Method::Post, "/api/sync/pull") => {
+            #[derive(Deserialize, Default)]
+            struct Body {
+                #[serde(default)]
+                url: String,
+                #[serde(default)]
+                merge: bool,
+            }
+            let b = read_json::<Body>(req).unwrap_or_default();
+            let mut store = st.store.lock().unwrap();
+            let url = if b.url.trim().is_empty() {
+                store.config.dict_sync_url.clone()
+            } else {
+                b.url.trim().to_string()
+            };
+            let tok = store.config.dict_sync_token.clone();
+            match store.pull_from_url(&url, &tok, b.merge, st.port as u32) {
+                Ok(meta) => {
+                    if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
+                        if let Some(d) = store.active_dict_bin() {
+                            let _ = patcher::deploy_dict(&gdir, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                        }
+                    }
+                    ok_msg(format!(
+                        "Словарь синхронизирован: «{}» ({} пар, {} КБ)",
+                        meta.name,
+                        meta.pairs,
+                        meta.bytes / 1024
+                    ))
+                }
+                Err(e) => err_msg(400, e),
+            }
         }
 
         (Method::Get, "/api/update/check") => match updater::check_for_updates() {
