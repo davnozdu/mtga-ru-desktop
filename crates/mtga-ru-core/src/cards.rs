@@ -39,8 +39,7 @@ pub struct ExportOptions {
     pub only_missing: bool,
 }
 
-/// Finds the newest `Raw_CardDatabase_*.mtga` (or `Raw_CardDatabase.mtga`) inside the MTGA install dir.
-pub fn find_card_db(game_dir: &Path) -> Option<PathBuf> {
+fn find_raw_db(game_dir: &Path, prefix: &str) -> Option<PathBuf> {
     let candidates = [
         game_dir.join("MTGA_Data").join("Downloads").join("Raw"),
         game_dir.join("Contents").join("Resources").join("Data").join("Downloads").join("Raw"),
@@ -55,7 +54,7 @@ pub fn find_card_db(game_dir: &Path) -> Option<PathBuf> {
             for e in rd.flatten() {
                 let p = e.path();
                 let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if name.starts_with("Raw_CardDatabase") && name.ends_with(".mtga") {
+                if name.starts_with(prefix) && name.ends_with(".mtga") {
                     let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
                     if sz > 1024 && best.as_ref().map(|(b, _)| sz > *b).unwrap_or(true) {
                         best = Some((sz, p));
@@ -68,6 +67,16 @@ pub fn find_card_db(game_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Finds the newest `Raw_CardDatabase_*.mtga` inside the MTGA install dir.
+pub fn find_card_db(game_dir: &Path) -> Option<PathBuf> {
+    find_raw_db(game_dir, "Raw_CardDatabase")
+}
+
+/// Finds the newest `Raw_ClientLocalization_*.mtga` inside the MTGA install dir.
+pub fn find_ui_db(game_dir: &Path) -> Option<PathBuf> {
+    find_raw_db(game_dir, "Raw_ClientLocalization")
 }
 
 fn open_ro(path: &Path) -> Option<Connection> {
@@ -217,6 +226,19 @@ pub fn export_for_translation(
     }
 
     if opts.ui {
+        if let Some(ui_path) = find_ui_db(game_dir) {
+            if let Some(ui_conn) = open_ro(&ui_path) {
+                if let Ok(mut stmt) = ui_conn.prepare(
+                    "SELECT Key, enUS FROM Loc WHERE enUS IS NOT NULL AND enUS <> ''",
+                ) {
+                    if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                        for (k, loc) in rows.flatten() {
+                            push(format!("ui:{}", k), "интерфейс", loc);
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(mut stmt) = conn.prepare(
             "SELECT DISTINCT LocId, Loc FROM Localizations_enUS WHERE Formatted = 0",
         ) {

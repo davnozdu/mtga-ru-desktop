@@ -210,10 +210,14 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
 
         (Method::Post, "/api/import") => {
             #[derive(Deserialize)]
-            struct Body { path: String }
+            struct Body {
+                path: String,
+                #[serde(default)]
+                merge: bool,
+            }
             let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
             let mut store = st.store.lock().unwrap();
-            match store.import_source(&PathBuf::from(&b.path), None, st.port as u32) {
+            match store.import_source(&PathBuf::from(&b.path), None, st.port as u32, b.merge) {
                 Ok(meta) => {
                     if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
                         if let Some(d) = store.active_dict_bin() {
@@ -249,7 +253,8 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             if fs::write(&tmp_path, &buf).is_err() {
                 return err_msg(500, "Не удалось сохранить загруженный файл");
             }
-            let res = store.import_source(&tmp_path, Some(&safe), st.port as u32);
+            let merge = query.contains("merge=1");
+            let res = store.import_source(&tmp_path, Some(&safe), st.port as u32, merge);
             let _ = fs::remove_file(&tmp_path);
             match res {
                 Ok(meta) => {

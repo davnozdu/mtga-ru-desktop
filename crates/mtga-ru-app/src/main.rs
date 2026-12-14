@@ -135,7 +135,7 @@ fn main() {
                     std::process::exit(1);
                 };
                 let mut store = PackStore::open(data_dir);
-                match store.import_source(&PathBuf::from(src), None, port as u32) {
+                match store.import_source(&PathBuf::from(src), None, port as u32, false) {
                     Ok(meta) => {
                         if let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) {
                             if let Some(d) = store.active_dict_bin() {

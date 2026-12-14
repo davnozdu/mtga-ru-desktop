@@ -156,21 +156,43 @@ impl PackStore {
             .unwrap_or_default()
     }
 
-    pub fn import_source(&mut self, src: &Path, display_name: Option<&str>, port: u32) -> Result<PackMeta, String> {
+    pub fn import_source(
+        &mut self,
+        src: &Path,
+        display_name: Option<&str>,
+        port: u32,
+        merge: bool,
+    ) -> Result<PackMeta, String> {
         let name = display_name
             .map(|s| s.to_string())
             .unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        let (new_pairs, files) = compiler::load_pairs_from_source(src)?;
+
+        if merge && !self.config.active_pack.is_empty() {
+            let stats = self.upsert_pairs(&new_pairs, port)?;
+            let slug = self.config.active_pack.clone();
+            let meta = self.config.packs.get(&slug).cloned().unwrap_or(PackMeta {
+                slug,
+                name,
+                pairs: stats.pairs,
+                regex_count: stats.regex_count,
+                bytes: stats.bytes,
+                files: stats.files,
+                updated_at: now_ts(),
+            });
+            return Ok(meta);
+        }
+
         let slug = slugify(&name);
         let pdir = self.pack_dir(&slug);
         fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
 
-        let (pairs, files) = compiler::load_pairs_from_source(src)?;
-        let map: HashMap<String, String> = pairs.iter().cloned().collect();
+        let map: HashMap<String, String> = new_pairs.iter().cloned().collect();
         let json_txt = serde_json::to_string(&map).map_err(|e| e.to_string())?;
         fs::write(pdir.join("pack.json"), json_txt).map_err(|e| e.to_string())?;
 
         let stats = compiler::compile_pairs_to_file(
-            &pairs,
+            &new_pairs,
             &pdir.join("dict.bin"),
             self.config.flags(),
             port,

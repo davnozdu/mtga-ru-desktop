@@ -69,6 +69,7 @@
   <div id="tab-packs" class="panel active">
     <label>Загрузить архив (.zip BepInEx/XUnity, .txt, pack.json, dict.bin):</label>
     <input type="file" id="upfile" accept=".zip,.txt,.json,.bin">
+    <div class="chk"><input type="checkbox" id="up-merge" checked> Дополнить текущий перевод (сохранить старые пары и добавить новые поверх)</div>
     <div style="display:flex;gap:8px">
       <button class="primary" onclick="uploadFile()">Загрузить и собрать</button>
       <button onclick="post('/api/packs/rebuild')">↻ Пересобрать dict.bin</button>
@@ -205,7 +206,8 @@ async function uploadFile(){
   const f = document.getElementById('upfile').files[0];
   if(!f){ toast('Выберите файл'); return; }
   toast('Загрузка и компиляция dict.bin...');
-  const r = await fetch('/api/upload', {method:'POST', headers:{'X-Filename': encodeURIComponent(f.name)}, body: f});
+  const merge = document.getElementById('up-merge').checked ? '1' : '0';
+  const r = await fetch('/api/upload?merge='+merge, {method:'POST', headers:{'X-Filename': encodeURIComponent(f.name)}, body: f});
   const j = await r.json();
   toast(j.ok ? j.message : ('Ошибка: '+j.error));
   await refresh();
