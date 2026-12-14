@@ -114,6 +114,41 @@ pub fn expand_for_runtime(
         }
     }
 
+    // 3. Auto-resolve Formatted=1 `<nobr>`/`<i>`/`<b>` and Alchemy `<sprite="SpriteSheet_MiscIcons" name="arena_a">` variants
+    const ARENA_A: &str = r#"<sprite="SpriteSheet_MiscIcons" name="arena_a">"#;
+    let strip_fmt = |s: &str| -> String {
+        s.replace("<nobr>", "")
+            .replace("</nobr>", "")
+            .replace("<i>", "")
+            .replace("</i>", "")
+            .replace("<b>", "")
+            .replace("</b>", "")
+    };
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT Loc FROM Localizations_enUS WHERE Formatted = 1",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for loc in rows.flatten() {
+                if loc.is_empty() || lookup.contains_key(loc.as_str()) {
+                    continue;
+                }
+                let plain = strip_fmt(&loc);
+                let resolved = if let Some(&ru) = lookup.get(plain.as_str()) {
+                    Some(ru.to_string())
+                } else if let Some(rest) = plain.strip_prefix(ARENA_A) {
+                    lookup.get(rest.trim()).map(|ru| format!("{}{}", ARENA_A, ru))
+                } else {
+                    None
+                };
+                if let Some(ru) = resolved {
+                    if seen_extra.insert(loc.clone()) {
+                        out.push((loc, ru));
+                    }
+                }
+            }
+        }
+    }
+
     out
 }
 

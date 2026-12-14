@@ -28,10 +28,16 @@ const MOVE_SLOP_PX: i32 = 16;
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static MTGA_HWND: AtomicIsize = AtomicIsize::new(0);
 static HIDE_CURSOR: AtomicBool = AtomicBool::new(true);
+static GAMEPAD_INPUT: AtomicBool = AtomicBool::new(false);
 static CURSOR_HIDDEN_ONCE: AtomicBool = AtomicBool::new(false);
 
 pub fn mtga_hwnd() -> HWND {
     MTGA_HWND.load(Ordering::Acquire) as HWND
+}
+
+/// Marks synthetic mouse clicks coming from gamepad_win so touch_win keeps cursor visible.
+pub fn set_gamepad_input(active: bool) {
+    GAMEPAD_INPUT.store(active, Ordering::Release);
 }
 
 /// Switches cursor visibility dynamically: hidden on touch, visible when gamepad D-Pad/stick moves.
@@ -118,17 +124,20 @@ unsafe extern "system" fn touch_wndproc(
             }
         }
         WM_LBUTTONDOWN => {
-            // Only hide cursor if this was a real touch/mouse click (wparam & 0x100 == 0)
-            if (wparam & 0x100) == 0 {
+            // Only hide cursor if this was a real touch/mouse click (not synthetic gamepad click)
+            let from_pad = GAMEPAD_INPUT.load(Ordering::Acquire) || (wparam & 0x100) != 0;
+            if !from_pad {
                 HIDE_CURSOR.store(true, Ordering::Release);
             }
             let x = lo_i16(lparam);
             let y = hi_i16(lparam);
-            TOUCH.down = true;
+            TOUCH.down = !from_pad;
             TOUCH.down_x = x;
             TOUCH.down_y = y;
             TOUCH.long_press_active = false;
-            SetTimer(hwnd, TIMER_LONG_PRESS, LONG_PRESS_MS, None);
+            if !from_pad {
+                SetTimer(hwnd, TIMER_LONG_PRESS, LONG_PRESS_MS, None);
+            }
 
             // Triple-tap in top-left corner (< 96x96) toggles Russian <-> Original English
             if (0..96).contains(&x) && (0..96).contains(&y) {
@@ -182,7 +191,9 @@ unsafe extern "system" fn touch_wndproc(
                 return 0;
             }
             let res = CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam);
-            PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(0, 0));
+            if HIDE_CURSOR.load(Ordering::Relaxed) {
+                PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(0, 0));
+            }
             return res;
         }
         _ => {}

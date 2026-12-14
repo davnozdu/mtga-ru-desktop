@@ -7,9 +7,12 @@ validation, auto-update) runs in native Rust at maximum speed.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
+import struct
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,6 +46,126 @@ class Plugin:
     def __init__(self) -> None:
         self.plugin_dir = Path(decky.DECKY_PLUGIN_DIR)
         self.proc: Optional[subprocess.Popen] = None
+        self._js_stop = threading.Event()
+        self._js_thread: Optional[threading.Thread] = None
+
+    def _start_gamepad_bridge(self) -> None:
+        if self._js_thread and self._js_thread.is_alive():
+            return
+        self._js_stop.clear()
+        home = Path(getattr(decky, "DECKY_USER_HOME", str(Path.home())))
+        out_path = home / ".local/share/Steam/steamapps/common/MTGA/mtga_ru/gamepad.bin"
+
+        def worker() -> None:
+            # Standard Linux Xbox 360 js* mapping -> XInput bitmask in 16-byte gamepad.bin
+            # Format: <IHBBhhhh (seq:u32, buttons:u16, lt:u8, rt:u8, lx:i16, ly:i16, rx:i16, ry:i16)
+            BTN_MAP = {
+                0: 0x1000,  # A
+                1: 0x2000,  # B
+                2: 0x4000,  # X
+                3: 0x8000,  # Y
+                4: 0x0100,  # LB
+                5: 0x0200,  # RB
+                6: 0x0020,  # Back / View
+            }
+            seq = 0
+            while not self._js_stop.is_set():
+                devs = sorted(glob.glob("/dev/input/js*"), reverse=True)
+                fd = None
+                chosen = None
+                for d in devs:
+                    try:
+                        fd = os.open(d, os.O_RDONLY | os.O_NONBLOCK)
+                        chosen = d
+                        break
+                    except OSError:
+                        continue
+                if fd is None:
+                    self._js_stop.wait(1.5)
+                    continue
+                decky.logger.info(f"MTGA RU gamepad bridge attached: {chosen}")
+                btns = 0
+                lt = 0
+                rt = 0
+                lx = 0
+                ly = 0
+                rx = 0
+                ry = 0
+                try:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_fd = os.open(str(out_path), os.O_CREAT | os.O_RDWR, 0o644)
+                except OSError:
+                    out_fd = None
+                try:
+                    import select
+                    while not self._js_stop.is_set():
+                        r, _, _ = select.select([fd], [], [], 0.25)
+                        if not r:
+                            continue
+                        changed = False
+                        while True:
+                            try:
+                                raw = os.read(fd, 8)
+                            except BlockingIOError:
+                                break
+                            if len(raw) < 8:
+                                raise OSError("eof")
+                            _, val, ev_type, num = struct.unpack("<IhBB", raw)
+                            et = ev_type & ~0x80
+                            if et == 1:  # button
+                                mask = BTN_MAP.get(num, 0)
+                                if mask:
+                                    if val:
+                                        btns |= mask
+                                    else:
+                                        btns &= ~mask
+                                    changed = True
+                            elif et == 2:  # axis
+                                if num == 0:
+                                    lx = val
+                                elif num == 1:
+                                    ly = max(-32767, min(32767, -val))
+                                elif num == 2:
+                                    lt = max(0, min(255, (val + 32767) >> 8))
+                                elif num == 3:
+                                    rx = val
+                                elif num == 4:
+                                    ry = max(-32767, min(32767, -val))
+                                elif num == 5:
+                                    rt = max(0, min(255, (val + 32767) >> 8))
+                                elif num == 6:  # D-Pad X
+                                    btns &= ~(0x0004 | 0x0008)
+                                    if val < -10000:
+                                        btns |= 0x0004  # LEFT
+                                    elif val > 10000:
+                                        btns |= 0x0008  # RIGHT
+                                elif num == 7:  # D-Pad Y
+                                    btns &= ~(0x0001 | 0x0002)
+                                    if val < -10000:
+                                        btns |= 0x0001  # UP
+                                    elif val > 10000:
+                                        btns |= 0x0002  # DOWN
+                                changed = True
+                        if changed and out_fd is not None:
+                            seq = (seq + 1) & 0xFFFFFFFF
+                            pkt = struct.pack("<IHBBhhhh", seq, btns, lt, rt, lx, ly, rx, ry)
+                            os.pwrite(out_fd, pkt, 0)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    if out_fd is not None:
+                        try:
+                            os.close(out_fd)
+                        except OSError:
+                            pass
+                self._js_stop.wait(1.0)
+
+        self._js_thread = threading.Thread(target=worker, name="mtga-ru-js-bridge", daemon=True)
+        self._js_thread.start()
 
     def _ensure_server(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -90,8 +213,10 @@ class Plugin:
     async def _main(self) -> None:
         decky.logger.info("MTGA RU Native Decky plugin starting")
         self._ensure_server()
+        self._start_gamepad_bridge()
 
     async def _unload(self) -> None:
+        self._js_stop.set()
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:

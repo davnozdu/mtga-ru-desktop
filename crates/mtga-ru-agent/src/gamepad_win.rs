@@ -21,6 +21,8 @@
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
@@ -29,12 +31,13 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
+    KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    SetCursorPos, WM_MOUSEMOVE,
 };
 
 #[repr(C)]
@@ -117,6 +120,23 @@ unsafe fn get_hwnd() -> HWND {
     hwnd
 }
 
+unsafe fn send_mouse_flag(flags: u32) {
+    let inp = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    SendInput(1, &inp, core::mem::size_of::<INPUT>() as i32);
+}
+
 unsafe fn send_wheel(delta: i32) {
     let inp = INPUT {
         r#type: INPUT_MOUSE,
@@ -181,13 +201,48 @@ fn stick_axis(raw: i16) -> f32 {
     }
 }
 
+/// Reads 16-byte Linux joystick bridge file `<MTGA_DIR>/mtga_ru/gamepad.bin` if present.
+/// Format: <IHBBhhhh (seq:u32, buttons:u16, lt:u8, rt:u8, lx:i16, ly:i16, rx:i16, ry:i16)
+fn read_bridge_gamepad(path: &PathBuf, out: &mut XInputGamepad) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 16];
+    if f.seek(SeekFrom::Start(0)).is_err() || f.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    let seq = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if seq == 0 {
+        return false;
+    }
+    let btns = u16::from_le_bytes([buf[4], buf[5]]);
+    let lt = buf[6];
+    let rt = buf[7];
+    let lx = i16::from_le_bytes([buf[8], buf[9]]);
+    let ly = i16::from_le_bytes([buf[10], buf[11]]);
+    let rx = i16::from_le_bytes([buf[12], buf[13]]);
+    let ry = i16::from_le_bytes([buf[14], buf[15]]);
+    out.buttons |= btns;
+    out.left_trigger = out.left_trigger.max(lt);
+    out.right_trigger = out.right_trigger.max(rt);
+    if out.thumb_lx == 0 { out.thumb_lx = lx; }
+    if out.thumb_ly == 0 { out.thumb_ly = ly; }
+    if out.thumb_rx == 0 { out.thumb_rx = rx; }
+    if out.thumb_ry == 0 { out.thumb_ry = ry; }
+    true
+}
+
 pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
     let _ = std::thread::Builder::new()
         .name("mtga-ru-gamepad".into())
         .spawn(move || unsafe {
             let xinput_get_state = load_xinput();
+            let bridge_path = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("mtga_ru").join("gamepad.bin")))
+                .unwrap_or_else(|| PathBuf::from("mtga_ru\\gamepad.bin"));
             on_log(&format!(
-                "геймпад: активен (XInput={}, стрелки=вкл; крестовина = меню/рука/стол, A=клик, X=карта, Y=Space, B=Esc)",
+                "геймпад: активен (XInput={}, bridge=вкл, стрелки=вкл; крестовина = меню/рука/стол, A=клик, X=карта, Y=Space, B=Esc)",
                 xinput_get_state.is_some()
             ));
 
@@ -203,6 +258,8 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
             let mut prev_arrows: u8 = 0;
             let mut wheel_cd: u8 = 0;
             let mut logged_pad = false;
+            let mut logged_bridge = false;
+            let mut logged_input = false;
 
             loop {
                 std::thread::sleep(Duration::from_millis(16)); // ~60 Hz
@@ -234,6 +291,12 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     }
                 }
 
+                // Poll Linux Decky joystick bridge (`mtga_ru/gamepad.bin`)
+                if read_bridge_gamepad(&bridge_path, &mut g) && !logged_bridge {
+                    logged_bridge = true;
+                    on_log("геймпад: подключён мост SteamOS (/dev/input/js* -> gamepad.bin)");
+                }
+
                 // Also poll keyboard arrow keys (in case Steam Input maps D-Pad to arrows!)
                 let mut arrows: u8 = 0;
                 if key_down(VK_UP as i32) { arrows |= 1; }
@@ -254,6 +317,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0;
 
                 let mut moved = false;
+                let mut auto_click_tab = false;
 
                 if go_down {
                     if zone < 3 { zone += 1; }
@@ -271,6 +335,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     if zone == 0 {
                         top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
                         nx = TOP_MENU_X[top_idx];
+                        auto_click_tab = top_idx < 6;
                     } else {
                         let step = if zone == 3 { 0.065 } else { 0.09 };
                         nx = (nx - step).clamp(0.05, 0.95);
@@ -282,6 +347,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     if zone == 0 {
                         top_idx = (top_idx + 1) % TOP_MENU_X.len();
                         nx = TOP_MENU_X[top_idx];
+                        auto_click_tab = top_idx < 6;
                     } else {
                         let step = if zone == 3 { 0.065 } else { 0.09 };
                         nx = (nx + step).clamp(0.05, 0.95);
@@ -301,26 +367,49 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 }
 
                 if moved {
+                    if !logged_input {
+                        logged_input = true;
+                        on_log(&format!(
+                            "геймпад: первый ввод (XInput_btns=0x{:04x}, arrows=0x{:02x}, zone={}, x={:.0}, y={:.0})",
+                            b, arrows, zone, nx * w, ny * h
+                        ));
+                    }
                     crate::touch_win::set_cursor_hidden(false);
                     move_client(hwnd, nx * w, ny * h);
+                    if auto_click_tab {
+                        // Automatically switch top-bar tabs (Главная / Профиль / Колоды / Бустеры / Магазин / Мастерство)
+                        crate::touch_win::set_gamepad_input(true);
+                        std::thread::sleep(Duration::from_millis(12));
+                        send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                        std::thread::sleep(Duration::from_millis(18));
+                        send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                        std::thread::sleep(Duration::from_millis(10));
+                        crate::touch_win::set_gamepad_input(false);
+                    }
                 }
 
-                // Buttons: use direct PostMessageW to MTGA HWND with 0x100 flag so touch_win keeps cursor visible!
-                let lp = make_lparam((nx * w) as i32, (ny * h) as i32);
+                // Buttons: use SendInput so BOTH Unity EventSystem and Input.GetMouseButtonDown register clicks under Gamescope!
                 if (pressed & BTN_A) != 0 {
                     crate::touch_win::set_cursor_hidden(false);
+                    crate::touch_win::set_gamepad_input(true);
                     move_client(hwnd, nx * w, ny * h);
-                    PostMessageW(hwnd, WM_LBUTTONDOWN, 0x0001 | 0x0100, lp);
+                    send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
                 }
                 if (released & BTN_A) != 0 {
-                    PostMessageW(hwnd, WM_LBUTTONUP, 0, lp);
+                    send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                    std::thread::sleep(Duration::from_millis(8));
+                    crate::touch_win::set_gamepad_input(false);
                 }
                 if (pressed & BTN_X) != 0 {
+                    crate::touch_win::set_cursor_hidden(false);
+                    crate::touch_win::set_gamepad_input(true);
                     move_client(hwnd, nx * w, ny * h);
-                    PostMessageW(hwnd, WM_RBUTTONDOWN, 0x0002, lp);
+                    send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
                 }
                 if (released & BTN_X) != 0 {
-                    PostMessageW(hwnd, WM_RBUTTONUP, 0, lp);
+                    send_mouse_flag(MOUSEEVENTF_RIGHTUP);
+                    std::thread::sleep(Duration::from_millis(8));
+                    crate::touch_win::set_gamepad_input(false);
                 }
                 if (pressed & BTN_Y) != 0 {
                     tap_key(VK_SPACE);
