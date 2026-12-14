@@ -20,7 +20,8 @@ pub unsafe extern "system" fn DllMain(
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
         windows_sys::Win32::System::LibraryLoader::DisableThreadLibraryCalls(hinst);
-        proxy_win::init_real_winhttp();
+        let (ok, cnt, same) = proxy_win::init_real_winhttp(hinst);
+        agent::set_proxy_diag(ok, cnt, same);
         agent::spawn_agent();
     }
     1

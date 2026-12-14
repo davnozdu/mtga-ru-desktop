@@ -36,6 +36,63 @@ const MAX_HOOKS: usize = 4;
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOG_MUTEX: Mutex<()> = Mutex::new(());
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
+static PROXY_DIAG: OnceLock<(bool, usize, bool)> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn set_proxy_diag(ok: bool, cnt: usize, same: bool) {
+    let _ = PROXY_DIAG.set((ok, cnt, same));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "system" fn crash_veh(
+    info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> i32 {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    if info.is_null() {
+        return 0;
+    }
+    let rec = &*(*info).ExceptionRecord;
+    let code = rec.ExceptionCode as u32;
+    // Log only real crashes (skip C++ / CLR / debugger / benign exceptions)
+    if !matches!(code, 0xC000_0005 | 0xC000_001D | 0xC000_0094 | 0xC000_00FD | 0xC000_0096) {
+        return 0;
+    }
+    let rip = (*(*info).ContextRecord).Rip;
+    let addr = rec.ExceptionAddress as u64;
+    let fault = if rec.NumberParameters >= 2 { rec.ExceptionInformation[1] as u64 } else { 0 };
+    let mut hmod: *mut c_void = core::ptr::null_mut();
+    let mut mod_name = String::from("<JIT/unknown>");
+    let mut off = 0u64;
+    if GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        rip as *const u16,
+        &mut hmod,
+    ) != 0
+        && !hmod.is_null()
+    {
+        off = rip.wrapping_sub(hmod as u64);
+        let mut buf = [0u16; 260];
+        let n = GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) as usize;
+        if n > 0 {
+            let full = String::from_utf16_lossy(&buf[..n]);
+            mod_name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+        }
+    }
+    log_line(&format!(
+        "CRASH VEH: code=0x{:08X} rip=0x{:X} ({}+0x{:X}) exc_addr=0x{:X} fault=0x{:X} in_hook={}",
+        code,
+        rip,
+        mod_name,
+        off,
+        addr,
+        fault,
+        IN_HOOK.load(Ordering::Relaxed)
+    ));
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
 
 fn log_line(msg: &str) {
     let _g = LOG_MUTEX.lock();
@@ -199,7 +256,7 @@ struct MemoSlot {
 #[derive(Clone, Copy)]
 struct StrSlot {
     off: u32,
-    handle: u32,
+    handle: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -212,12 +269,12 @@ struct FitOffsets {
 }
 
 struct OrigEntry {
-    weak: u32,
-    en: u32,
+    weak: usize,
+    en: usize,
 }
 
 struct MarqEntry {
-    weak: u32,
+    weak: usize,
     mode: i32,
 }
 
@@ -772,7 +829,15 @@ fn run_agent() -> Result<(), String> {
     let _ = std::fs::write(&log_file, "");
     let _ = LOG_PATH.set(log_file);
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(1, Some(crash_veh));
+    }
+
     log_line("mtga-ru native (Rust) запущен");
+    if let Some(&(ok, cnt, same)) = PROXY_DIAG.get() {
+        log_line(&format!("winhttp proxy: ok={} exports={} self_loop_guard={}", ok, cnt, same));
+    }
 
     let dict_path = ru_dir.join("dict.bin");
     let mapped = map_dict(&dict_path)?;

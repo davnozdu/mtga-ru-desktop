@@ -51,10 +51,10 @@ type FnStringNewUtf16 =
     unsafe extern "C" fn(*mut MonoDomain, *const u16, i32) -> *mut MonoString;
 type FnStringChars = unsafe extern "C" fn(*mut MonoString) -> *const u16;
 type FnStringLength = unsafe extern "C" fn(*mut MonoString) -> i32;
-type FnGcHandleNew = unsafe extern "C" fn(*mut MonoObject, i32) -> u32;
-type FnGcHandleNewWeakref = unsafe extern "C" fn(*mut MonoObject, i32) -> u32;
-type FnGcHandleGetTarget = unsafe extern "C" fn(u32) -> *mut MonoObject;
-type FnGcHandleFree = unsafe extern "C" fn(u32);
+type FnGcHandleNew = unsafe extern "C" fn(*mut MonoObject, i32) -> usize;
+type FnGcHandleNewWeakref = unsafe extern "C" fn(*mut MonoObject, i32) -> usize;
+type FnGcHandleGetTarget = unsafe extern "C" fn(usize) -> *mut MonoObject;
+type FnGcHandleFree = unsafe extern "C" fn(usize);
 
 pub struct MonoApi {
     pub get_root_domain: FnGetRootDomain,
@@ -154,10 +154,15 @@ impl MonoApi {
             string_new_utf16: get_sym(h, b"mono_string_new_utf16\0")?,
             string_chars: get_sym(h, b"mono_string_chars\0")?,
             string_length: get_sym(h, b"mono_string_length\0")?,
-            gchandle_new: get_sym(h, b"mono_gchandle_new\0")?,
-            gchandle_new_weakref: get_sym(h, b"mono_gchandle_new_weakref\0"),
-            gchandle_get_target: get_sym(h, b"mono_gchandle_get_target\0")?,
-            gchandle_free: get_sym(h, b"mono_gchandle_free\0")?,
+            // Prefer 64-bit MonoGCHandle *_v2 exports (required on Unity 6000 x64 where handles live > 4GB)
+            gchandle_new: get_sym(h, b"mono_gchandle_new_v2\0")
+                .or_else(|| get_sym(h, b"mono_gchandle_new\0"))?,
+            gchandle_new_weakref: get_sym(h, b"mono_gchandle_new_weakref_v2\0")
+                .or_else(|| get_sym(h, b"mono_gchandle_new_weakref\0")),
+            gchandle_get_target: get_sym(h, b"mono_gchandle_get_target_v2\0")
+                .or_else(|| get_sym(h, b"mono_gchandle_get_target\0"))?,
+            gchandle_free: get_sym(h, b"mono_gchandle_free_v2\0")
+                .or_else(|| get_sym(h, b"mono_gchandle_free\0"))?,
         })
     }
 

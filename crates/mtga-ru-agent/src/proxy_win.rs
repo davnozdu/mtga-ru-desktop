@@ -22,28 +22,34 @@ macro_rules! winhttp_exports {
             )*
         }
 
-        pub unsafe fn init_real_winhttp() -> bool {
+        pub unsafe fn init_real_winhttp(self_hmod: *mut c_void) -> (bool, usize, bool) {
             let mut dir = [0u16; 260];
             let len = GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) as usize;
             if len == 0 || len + 13 >= dir.len() {
-                return false;
+                return (false, 0, false);
             }
             let suffix: Vec<u16> = "\\winhttp.dll\0".encode_utf16().collect();
             dir[len..len + suffix.len()].copy_from_slice(&suffix);
 
             let hmod = LoadLibraryW(dir.as_ptr());
             if hmod.is_null() {
-                return false;
+                return (false, 0, false);
             }
+            if hmod == self_hmod {
+                // Wine returned our own module — do NOT self-loop!
+                return (false, 0, true);
+            }
+            let mut count = 0usize;
             $(
                 {
                     let cname = concat!(stringify!($name), "\0");
                     if let Some(f) = GetProcAddress(hmod, cname.as_ptr()) {
                         slots::$name.store(f as *mut c_void, Ordering::Release);
+                        count += 1;
                     }
                 }
             )*
-            true
+            (true, count, false)
         }
 
         $(
