@@ -125,7 +125,8 @@
     <div class="chk"><input type="checkbox" id="f-font" onchange="saveFlags()"> Фикс кириллицы (RU шрифт)</div>
     <div class="chk"><input type="checkbox" id="f-fit" onchange="saveFlags()"> Автоподгонка размера шрифта</div>
     <div class="chk"><input type="checkbox" id="f-marq" onchange="saveFlags()"> Листание длинного текста</div>
-    <div class="chk"><input type="checkbox" id="f-orig" onchange="saveFlags()"> Переключатель РУ ↔ EN (F9)</div>
+    <div class="chk"><input type="checkbox" id="f-orig" onchange="saveFlags()"> Переключатель РУ ↔ EN (F9 / тройной тап в левый верхний угол)</div>
+    <div class="chk"><input type="checkbox" id="f-touch" onchange="saveFlags()"> Тач-режим как на iPad (скрыть курсор мыши, долгий тап = просмотр карты, без залипаний)</div>
     <label>Свой путь к папке игры (если не нашлась автоматически):</label>
     <div style="display:flex;gap:8px">
       <input id="custom-dir" placeholder="/path/to/MTGA">
@@ -175,6 +176,7 @@ async function refresh(){
   document.getElementById('f-fit').checked = ST.fit;
   document.getElementById('f-marq').checked = ST.marquee;
   document.getElementById('f-orig').checked = ST.original;
+  document.getElementById('f-touch').checked = !!ST.touch_mode;
   document.getElementById('llm-url').value = ST.llm.base_url;
   document.getElementById('llm-model').value = ST.llm.model;
   document.getElementById('llm-threads').value = ST.llm.threads;
@@ -214,7 +216,8 @@ async function saveFlags(){
     font_fix: document.getElementById('f-font').checked,
     fit: document.getElementById('f-fit').checked,
     marquee: document.getElementById('f-marq').checked,
-    original: document.getElementById('f-orig').checked
+    original: document.getElementById('f-orig').checked,
+    touch_mode: document.getElementById('f-touch').checked
   });
 }
 async function saveGameDir(){ await post('/api/game-dir', {path: document.getElementById('custom-dir').value}); }

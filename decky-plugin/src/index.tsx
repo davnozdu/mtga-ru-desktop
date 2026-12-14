@@ -42,6 +42,7 @@ interface StatusResponse {
   font_fix: boolean;
   marquee: boolean;
   original: boolean;
+  touch_mode: boolean;
   show_orig: boolean;
   web_url: string;
   downloads: DownloadItem[];
@@ -76,7 +77,10 @@ const launchGame = callable<[], ActionResult>("launch_game");
 const importArchive = callable<[path: string], ActionResult>("import_archive");
 const selectPack = callable<[slug: string], ActionResult>("select_pack");
 const rebuildPack = callable<[], ActionResult>("rebuild_pack");
-const setFlags = callable<[fit: boolean, font_fix: boolean, marquee: boolean, original: boolean], ActionResult>("set_flags");
+const setFlags = callable<
+  [fit: boolean, font_fix: boolean, marquee: boolean, original: boolean, touch_mode: boolean],
+  ActionResult
+>("set_flags");
 const setShowOrig = callable<[enabled: boolean], ActionResult>("set_show_orig");
 const validatePack = callable<[], ActionResult>("validate_pack");
 const llmStart = callable<[only_missing: boolean], ActionResult>("llm_start");
@@ -296,10 +300,19 @@ function Content() {
       <PanelSection title="Настройки и обновления">
         <PanelSectionRow>
           <ToggleField
+            label="Тач-режим (как iPad)"
+            description="Скрыть курсор мыши, долгий тап = просмотр карты, без залипаний, тройной тап в левом верхнем углу = РУ↔EN"
+            checked={st.touch_mode}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, st.original, v))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
             label="Фикс кириллицы (RU шрифт)"
             checked={st.font_fix}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, v, st.marquee, st.original))}
+            onChange={(v) => run(() => setFlags(st.fit, v, st.marquee, st.original, st.touch_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -307,15 +320,24 @@ function Content() {
             label="Автоподгонка шрифта"
             checked={st.fit}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(v, st.font_fix, st.marquee, st.original))}
+            onChange={(v) => run(() => setFlags(v, st.font_fix, st.marquee, st.original, st.touch_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField
-            label="Листание длинного текста"
+            label="Листать длинный текст"
             checked={st.marquee}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, v, st.original))}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, v, st.original, st.touch_mode))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Переключатель «русский ↔ оригинал»"
+            description="Включает живое переключение перевода без перезапуска игры"
+            checked={st.original}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, v, st.touch_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>

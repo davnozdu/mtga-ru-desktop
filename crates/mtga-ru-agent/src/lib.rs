@@ -4,6 +4,8 @@ mod agent;
 mod mono;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod proxy_win;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod touch_win;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[unsafe(no_mangle)]

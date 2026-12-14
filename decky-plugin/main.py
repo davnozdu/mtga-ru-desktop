@@ -121,9 +121,15 @@ class Plugin:
     async def rebuild_pack(self) -> Dict[str, Any]:
         return self._call("POST", "/api/packs/rebuild")
 
-    async def set_flags(self, fit: bool, font_fix: bool, marquee: bool, original: bool) -> Dict[str, Any]:
+    async def set_flags(
+        self, fit: bool, font_fix: bool, marquee: bool, original: bool, touch_mode: bool
+    ) -> Dict[str, Any]:
         return self._call("POST", "/api/flags", {
-            "fit": fit, "font_fix": font_fix, "marquee": marquee, "original": original
+            "fit": fit,
+            "font_fix": font_fix,
+            "marquee": marquee,
+            "original": original,
+            "touch_mode": touch_mode,
         })
 
     async def set_show_orig(self, enabled: bool) -> Dict[str, Any]:

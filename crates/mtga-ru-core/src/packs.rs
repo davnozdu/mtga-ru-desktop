@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::{self, CompileStats};
-use crate::dict::{DEFAULT_FLAGS, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL};
+use crate::dict::{DEFAULT_FLAGS, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL, FLAG_TOUCH};
 use crate::llm::LlmConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +30,8 @@ pub struct AppConfig {
     pub font_fix: bool,
     pub marquee: bool,
     pub original: bool,
+    #[serde(default)]
+    pub touch_mode: bool,
     pub show_orig: bool,
     pub packs: HashMap<String, PackMeta>,
     pub llm: LlmConfig,
@@ -44,6 +46,7 @@ impl Default for AppConfig {
             font_fix: true,
             marquee: false,
             original: true,
+            touch_mode: cfg!(target_os = "linux"), // On SteamOS (Steam Deck / ROG Ally), touch mode enabled by default
             show_orig: false,
             packs: HashMap::new(),
             llm: LlmConfig::default(),
@@ -58,6 +61,7 @@ impl AppConfig {
         if self.font_fix { f |= FLAG_FONT_FIX; }
         if self.marquee { f |= FLAG_MARQUEE; }
         if self.original { f |= FLAG_ORIGINAL; }
+        if self.touch_mode { f |= FLAG_TOUCH; }
         if f == 0 { DEFAULT_FLAGS } else { f }
     }
 }

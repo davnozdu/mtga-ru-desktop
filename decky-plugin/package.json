@@ -1,6 +1,6 @@
 {
   "name": "mtga-ru-decky",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MTGA RU Native (Rust) Decky Loader Plugin for SteamOS",
   "type": "module",
   "scripts": {

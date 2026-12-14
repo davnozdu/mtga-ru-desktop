@@ -17,7 +17,7 @@ use retour::RawDetour;
 
 use mtga_ru_core::dict::{
     fnv1a_u16, Dict, TranslateResult, EMPTY, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL,
-    MAX_LEN,
+    FLAG_TOUCH, MAX_LEN,
 };
 
 use crate::mono::{MonoApi, MonoClass, MonoMethod, MonoObject, MonoString, MONO_TYPE_STRING};
@@ -821,6 +821,7 @@ fn run_agent() -> Result<(), String> {
     let mut font_fix = (flags & FLAG_FONT_FIX) != 0;
     let mut marquee = (flags & FLAG_MARQUEE) != 0;
     let mut original = (flags & FLAG_ORIGINAL) != 0;
+    let touch_mode = (flags & FLAG_TOUCH) != 0;
 
     let mut fo = FitOffsets::default();
     if fit {
@@ -956,6 +957,19 @@ fn run_agent() -> Result<(), String> {
             .name("mtga-ru-orig".into())
             .spawn(move || orig_poller(toggle_file));
     }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if touch_mode {
+        fn flip_orig_from_touch() {
+            let next = !SHOW_ORIG.load(Ordering::Relaxed);
+            SHOW_ORIG.store(next, Ordering::Release);
+            ORIG_DIRTY.store(true, Ordering::Release);
+        }
+        let info = unsafe { crate::touch_win::install_touch_mode(&mono, &mut detours, flip_orig_from_touch) };
+        log_line(&format!("тач-режим (iPad): {}", info));
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let _ = touch_mode;
 
     let pairs = mapped.dict.header().pairs;
     let rx_cnt = mapped.dict.regex_count();

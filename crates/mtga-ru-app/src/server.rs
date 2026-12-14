@@ -134,6 +134,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                     "font_fix": store.config.font_fix,
                     "marquee": store.config.marquee,
                     "original": store.config.original,
+                    "touch_mode": store.config.touch_mode,
                     "show_orig": store.config.show_orig,
                     "has_card_db": has_card_db,
                     "web_url": format!("http://{}:{}", lan_ip(), st.port),
@@ -309,13 +310,21 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
 
         (Method::Post, "/api/flags") => {
             #[derive(Deserialize)]
-            struct Body { fit: bool, font_fix: bool, marquee: bool, original: bool }
+            struct Body {
+                fit: bool,
+                font_fix: bool,
+                marquee: bool,
+                original: bool,
+                #[serde(default)]
+                touch_mode: bool,
+            }
             let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
             let mut store = st.store.lock().unwrap();
             store.config.fit = b.fit;
             store.config.font_fix = b.font_fix;
             store.config.marquee = b.marquee;
             store.config.original = b.original;
+            store.config.touch_mode = b.touch_mode;
             let _ = store.save_config();
             let flags = store.config.flags();
             if let Some(d) = store.active_dict_bin() {
