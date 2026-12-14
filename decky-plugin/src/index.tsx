@@ -149,6 +149,30 @@ function Content() {
     }
   };
 
+  const setSteamLaunchOpt = (enable: boolean) => {
+    try {
+      const sc = (window as any).SteamClient;
+      if (sc?.Apps?.SetAppLaunchOptions) {
+        sc.Apps.SetAppLaunchOptions(
+          2141910,
+          enable ? 'WINEDLLOVERRIDES="winhttp=n,b" %command%' : ""
+        );
+      }
+    } catch {
+      // fallback already handled via localconfig.vdf in Rust backend
+    }
+  };
+
+  const onPatchClick = async () => {
+    setSteamLaunchOpt(true);
+    await run(patchGame, "Патчинг игры и запись параметров запуска Steam...");
+  };
+
+  const onUnpatchClick = async () => {
+    setSteamLaunchOpt(false);
+    await run(unpatchGame, "Удаление патча...");
+  };
+
   const onBrowseImport = async () => {
     try {
       // Derive user's home/Downloads from game_dir if available
@@ -240,7 +264,7 @@ function Content() {
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !st.patch.game_found} onClick={() => run(patchGame, "Патчинг игры...")}>
+          <ButtonItem layout="below" disabled={busy || !st.patch.game_found} onClick={onPatchClick}>
             ⚡ Пропатчить игру
           </ButtonItem>
         </PanelSectionRow>
@@ -388,7 +412,7 @@ function Content() {
         </PanelSectionRow>
         {st.patch.agent_installed && (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={busy} onClick={() => run(unpatchGame, "Удаление патча...")}>
+            <ButtonItem layout="below" disabled={busy} onClick={onUnpatchClick}>
               Отключить и удалить патч
             </ButtonItem>
           </PanelSectionRow>
