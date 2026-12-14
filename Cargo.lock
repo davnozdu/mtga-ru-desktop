@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-agent"
-version = "1.3.2"
+version = "1.3.4"
 dependencies = [
  "iced-x86",
  "libc",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-app"
-version = "1.3.2"
+version = "1.3.4"
 dependencies = [
  "mtga-ru-core",
  "serde",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-core"
-version = "1.3.2"
+version = "1.3.4"
 dependencies = [
  "hex",
  "regex",

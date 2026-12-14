@@ -255,16 +255,17 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 xinput_get_state.is_some()
             ));
 
-            // Start at Top Menu (Главная) so D-Pad Left/Right immediately switches Главная/Профиль/Колоды!
+            // Start at Top Menu (Главная); D-Pad ONLY moves selection (never auto-clicks!), A = Confirm/Click.
             let mut top_idx: usize = 0;
             let mut nx: f32 = TOP_MENU_X[0];
             let mut ny: f32 = 0.045;
-            // Zones: 0 = Top Menu (4.5%), 1 = Opp Board (34%), 2 = Your Board (62%), 3 = Hand / Play (91%)
-            let zone_y: [f32; 4] = [0.045, 0.34, 0.62, 0.91];
+            // 8 smart UI rows covering Top Menu, Packs ("Открыть"), Decks, Store, Boards, Play button, and Hand
+            let zone_y: [f32; 8] = [0.045, 0.16, 0.30, 0.46, 0.60, 0.74, 0.85, 0.93];
             let mut zone: usize = 0;
 
             let mut prev_btns: u16 = 0;
             let mut prev_arrows: u8 = 0;
+            let mut dpad_hold_ticks: u8 = 0;
             let mut wheel_cd: u8 = 0;
             let mut logged_pad = false;
             let mut logged_bridge = false;
@@ -320,34 +321,56 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let released = prev_btns & !b;
                 prev_btns = b;
 
-                let go_up = (pressed & DPAD_UP) != 0 || (arrow_pressed & 1) != 0;
-                let go_down = (pressed & DPAD_DOWN) != 0 || (arrow_pressed & 2) != 0;
-                let go_left = (pressed & DPAD_LEFT) != 0 || (arrow_pressed & 4) != 0;
-                let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0;
+                // Support smooth console auto-repeat when holding D-Pad (~240ms delay, then every ~96ms)
+                let dpad_held = (b & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT)) != 0 || arrows != 0;
+                let mut repeat_fire = false;
+                if dpad_held {
+                    dpad_hold_ticks = dpad_hold_ticks.saturating_add(1);
+                    if dpad_hold_ticks >= 15 && (dpad_hold_ticks - 15) % 6 == 0 {
+                        repeat_fire = true;
+                    }
+                } else {
+                    dpad_hold_ticks = 0;
+                }
+
+                let go_up = (pressed & DPAD_UP) != 0 || (arrow_pressed & 1) != 0
+                    || (repeat_fire && ((b & DPAD_UP) != 0 || (arrows & 1) != 0));
+                let go_down = (pressed & DPAD_DOWN) != 0 || (arrow_pressed & 2) != 0
+                    || (repeat_fire && ((b & DPAD_DOWN) != 0 || (arrows & 2) != 0));
+                let go_left = (pressed & DPAD_LEFT) != 0 || (arrow_pressed & 4) != 0
+                    || (repeat_fire && ((b & DPAD_LEFT) != 0 || (arrows & 4) != 0));
+                let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0
+                    || (repeat_fire && ((b & DPAD_RIGHT) != 0 || (arrows & 8) != 0));
 
                 let mut moved = false;
-                let mut auto_click_tab = false;
 
                 if go_down {
-                    if zone < 3 { zone += 1; }
+                    if zone + 1 < zone_y.len() {
+                        zone += 1;
+                    }
                     ny = zone_y[zone];
-                    if zone == 3 { nx = nx.clamp(0.22, 0.90); }
+                    if zone == 7 {
+                        nx = nx.clamp(0.18, 0.90);
+                    }
                     moved = true;
                 }
                 if go_up {
-                    if zone > 0 { zone -= 1; }
+                    if zone > 0 {
+                        zone -= 1;
+                    }
                     ny = zone_y[zone];
-                    if zone == 0 { nx = TOP_MENU_X[top_idx]; }
+                    if zone == 0 {
+                        nx = TOP_MENU_X[top_idx];
+                    }
                     moved = true;
                 }
                 if go_left {
                     if zone == 0 {
                         top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
                         nx = TOP_MENU_X[top_idx];
-                        auto_click_tab = top_idx < 6;
                     } else {
-                        let step = if zone == 3 { 0.065 } else { 0.09 };
-                        nx = (nx - step).clamp(0.05, 0.95);
+                        let step = if zone == 7 { 0.06 } else { 0.08 };
+                        nx = (nx - step).clamp(0.04, 0.96);
                     }
                     ny = zone_y[zone];
                     moved = true;
@@ -356,22 +379,31 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     if zone == 0 {
                         top_idx = (top_idx + 1) % TOP_MENU_X.len();
                         nx = TOP_MENU_X[top_idx];
-                        auto_click_tab = top_idx < 6;
                     } else {
-                        let step = if zone == 3 { 0.065 } else { 0.09 };
-                        nx = (nx + step).clamp(0.05, 0.95);
+                        let step = if zone == 7 { 0.06 } else { 0.08 };
+                        nx = (nx + step).clamp(0.04, 0.96);
                     }
                     ny = zone_y[zone];
                     moved = true;
                 }
 
-                // Smooth Analog Stick Cursor
-                let sx = stick_axis(g.thumb_lx) + stick_axis(g.thumb_rx);
-                let sy = -(stick_axis(g.thumb_ly) + stick_axis(g.thumb_ry));
+                // Left Stick = Smooth fine cursor (updates nearest row so D-Pad continues seamlessly)
+                let sx = stick_axis(g.thumb_lx);
+                let sy = -stick_axis(g.thumb_ly);
                 if sx != 0.0 || sy != 0.0 {
                     nx = (nx + sx * 0.014).clamp(0.01, 0.99);
-                    ny = (ny + sy * 0.022).clamp(0.01, 0.99);
-                    zone = if ny < 0.14 { 0 } else if ny < 0.48 { 1 } else if ny < 0.78 { 2 } else { 3 };
+                    ny = (ny + sy * 0.020).clamp(0.01, 0.99);
+                    // Snap nearest zone index to current Y
+                    let mut best_z = 0;
+                    let mut best_d = f32::MAX;
+                    for (zi, &zy) in zone_y.iter().enumerate() {
+                        let d = (ny - zy).abs();
+                        if d < best_d {
+                            best_d = d;
+                            best_z = zi;
+                        }
+                    }
+                    zone = best_z;
                     moved = true;
                 }
 
@@ -385,16 +417,6 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     }
                     crate::touch_win::set_cursor_hidden(false);
                     move_client(hwnd, nx * w, ny * h);
-                    if auto_click_tab {
-                        // Automatically switch top-bar tabs (Главная / Профиль / Колоды / Бустеры / Магазин / Мастерство)
-                        crate::touch_win::set_gamepad_input(true);
-                        std::thread::sleep(Duration::from_millis(12));
-                        send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
-                        std::thread::sleep(Duration::from_millis(18));
-                        send_mouse_flag(MOUSEEVENTF_LEFTUP);
-                        std::thread::sleep(Duration::from_millis(10));
-                        crate::touch_win::set_gamepad_input(false);
-                    }
                 }
 
                 // Buttons: use SendInput so BOTH Unity EventSystem and Input.GetMouseButtonDown register clicks under Gamescope!
@@ -442,12 +464,14 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     on_toggle_orig();
                 }
 
+                // Right Stick Y or LT/RT = Mouse Wheel scroll (Collection / Deck Builder / Store)
+                let ry = stick_axis(g.thumb_ry);
                 if wheel_cd > 0 {
                     wheel_cd -= 1;
-                } else if g.right_trigger > 80 {
+                } else if g.right_trigger > 80 || ry > 0.25 {
                     send_wheel(120);
                     wheel_cd = 6;
-                } else if g.left_trigger > 80 {
+                } else if g.left_trigger > 80 || ry < -0.25 {
                     send_wheel(-120);
                     wheel_cd = 6;
                 }
