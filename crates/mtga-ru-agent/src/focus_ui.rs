@@ -87,6 +87,7 @@ struct UiState {
     m_screen_w: *mut MonoMethod,
     m_screen_h: *mut MonoMethod,
     // Classes & methods for the 4-bar Overlay Focus Frame
+    cls_rt: *mut MonoClass,
     cls_vec3: *mut MonoClass,
     cls_gameobject: *mut MonoClass,
     cls_canvas: *mut MonoClass,
@@ -176,6 +177,48 @@ unsafe fn find_method(mono: &MonoApi, cls: *mut MonoClass, name: &[u8], argc: i3
         return core::ptr::null_mut();
     }
     (mono.class_get_method_from_name)(cls, name.as_ptr() as *const c_char, argc)
+}
+
+/// Finds a method overload matching exact parameter count and a predicate on parameter MonoTypes.
+unsafe fn find_method_checked(
+    mono: &MonoApi,
+    cls: *mut MonoClass,
+    name: &[u8],
+    argc: u32,
+    want_p0_is_string: Option<bool>,
+) -> *mut MonoMethod {
+    if cls.is_null() {
+        return core::ptr::null_mut();
+    }
+    let want_name = CStr::from_bytes_with_nul_unchecked(name);
+    let mut iter: *mut c_void = core::ptr::null_mut();
+    loop {
+        let m = (mono.class_get_methods)(cls, &mut iter);
+        if m.is_null() {
+            break;
+        }
+        let mname = (mono.method_get_name)(m);
+        if mname.is_null() || CStr::from_ptr(mname) != want_name {
+            continue;
+        }
+        let sig = (mono.method_signature)(m);
+        if sig.is_null() || (mono.signature_get_param_count)(sig) != argc {
+            continue;
+        }
+        if let Some(expect_str) = want_p0_is_string {
+            let mut piter: *mut c_void = core::ptr::null_mut();
+            let p0 = (mono.signature_get_params)(sig, &mut piter);
+            if p0.is_null() {
+                continue;
+            }
+            let is_str = (mono.type_get_type)(p0) == crate::mono::MONO_TYPE_STRING;
+            if is_str != expect_str {
+                continue;
+            }
+        }
+        return m;
+    }
+    core::ptr::null_mut()
 }
 
 unsafe fn invoke_args(
@@ -317,9 +360,14 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         return false;
     }
 
-    // Find GameObject.AddComponent(System.Type) (1 arg)
-    let m_go_add_comp = find_method(mono, cls_go, b"AddComponent\0", 1);
-    let m_go_ctor_str = find_method(mono, cls_go, b".ctor\0", 1);
+    // Exact overload matching: AddComponent(System.Type) (NOT obsolete AddComponent(string)!)
+    // and GameObject..ctor(string) (NOT GameObject(Type[])!)
+    let m_go_add_comp = find_method_checked(mono, cls_go, b"AddComponent\0", 1, Some(false));
+    let m_go_ctor_str = find_method_checked(mono, cls_go, b".ctor\0", 1, Some(true));
+    if m_go_add_comp.is_null() || m_go_ctor_str.is_null() {
+        log("фокус-рамка: не найдены точные перегрузки GameObject..ctor(string) / AddComponent(Type)");
+        return false;
+    }
 
     let st = UiState {
         mono,
@@ -337,6 +385,7 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         m_world_to_screen: find_method(mono, cls_rtu, b"WorldToScreenPoint\0", 2),
         m_screen_w: find_method(mono, cls_screen, b"get_width\0", 0),
         m_screen_h: find_method(mono, cls_screen, b"get_height\0", 0),
+        cls_rt,
         cls_vec3,
         cls_gameobject: cls_go,
         cls_canvas,
@@ -679,7 +728,7 @@ impl UiState {
                 continue;
             }
             let tr = self.mono.invoke_no_args(self.m_get_transform, sel);
-            if tr.is_null() {
+            if tr.is_null() || (self.mono.object_get_class)(tr) != self.cls_rt {
                 continue;
             }
 
@@ -817,7 +866,7 @@ impl UiState {
             }
 
             let tr = self.mono.invoke_no_args(self.m_get_transform, sel);
-            if tr.is_null() { continue; }
+            if tr.is_null() || (self.mono.object_get_class)(tr) != self.cls_rt { continue; }
             let mut c_args = [corners_arr as *mut c_void];
             invoke_args(self.mono, self.m_get_world_corners, tr, &mut c_args);
             let p0 = *(arr_addr(corners_arr, core::mem::size_of::<Vec3>() as i32, 0) as *const Vec3);
