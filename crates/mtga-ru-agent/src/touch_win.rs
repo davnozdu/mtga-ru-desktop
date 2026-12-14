@@ -19,10 +19,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateIconIndirect, DefWindowProcW, EnumWindows, GetWindowThreadProcessId,
-    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
-    ShowCursor, GWLP_WNDPROC, HCURSOR, ICONINFO, IDC_ARROW, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+    CallWindowProcW, CreateIconIndirect, DefWindowProcW, DestroyIcon, EnumWindows,
+    GetWindowThreadProcessId, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, SetCursor,
+    SetTimer, SetWindowLongPtrW, ShowCursor, GWLP_WNDPROC, HCURSOR, ICONINFO, IDC_ARROW,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER,
 };
 
 const TIMER_LONG_PRESS: usize = 0x4D54_4701;
@@ -35,19 +36,43 @@ static HIDE_CURSOR: AtomicBool = AtomicBool::new(true);
 static GAMEPAD_INPUT: AtomicBool = AtomicBool::new(false);
 static CURSOR_HIDDEN_ONCE: AtomicBool = AtomicBool::new(false);
 static GOLD_CURSOR: AtomicIsize = AtomicIsize::new(0);
+static FOCUS_W: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(64);
+static FOCUS_H: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(64);
+static BUILT_W: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+static BUILT_H: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
 
-/// Creates a crisp 48x48 MTG-Gold focus bracket cursor (`[ + ]`) once, rendered by the compositor at 0% CPU.
+/// Sets the dynamic ("rubber-band") golden focus frame size in pixels (e.g. small on buttons, large on cards).
+pub fn set_focus_size(w: i32, h: i32) {
+    // Clamp to hardware-cursor-safe bounds and quantize to 8px to avoid redundant rebuilds
+    let qw = ((w + 8).clamp(40, 224) + 4) & !7;
+    let qh = ((h + 8).clamp(40, 224) + 4) & !7;
+    let prev_w = FOCUS_W.swap(qw, Ordering::AcqRel);
+    let prev_h = FOCUS_H.swap(qh, Ordering::AcqRel);
+    if prev_w != qw || prev_h != qh {
+        let hwnd = mtga_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, WM_SETCURSOR, 0, 0);
+            }
+        }
+    }
+}
+
+/// Creates/updates a crisp dynamically-sized `(W x H)` MTG-Gold focus rectangle cursor,
+/// rendered by the compositor at 0% CPU and 0% Unity crash risk.
 unsafe fn get_gold_focus_cursor() -> HCURSOR {
+    let w = FOCUS_W.load(Ordering::Acquire).clamp(40, 224);
+    let h = FOCUS_H.load(Ordering::Acquire).clamp(40, 224);
     let cached = GOLD_CURSOR.load(Ordering::Acquire);
-    if cached != 0 {
+    if cached != 0 && BUILT_W.load(Ordering::Relaxed) == w && BUILT_H.load(Ordering::Relaxed) == h {
         return cached as HCURSOR;
     }
-    const SZ: i32 = 64;
+
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: SZ,
-            biHeight: -SZ, // top-down DIB
+            biWidth: w,
+            biHeight: -h, // top-down DIB
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -71,66 +96,58 @@ unsafe fn get_gold_focus_cursor() -> HCURSOR {
     if hbm_color.is_null() || bits.is_null() {
         return LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
     }
-    let px = core::slice::from_raw_parts_mut(bits as *mut u32, (SZ * SZ) as usize);
+    let px = core::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
     px.fill(0);
 
-    // BGRA colors (premultiplied alpha): dark outline + bright MTG gold (#FFD23F)
-    let gold: u32 = 0xFF_FF_D2_3F;
-    let dark: u32 = 0xD0_18_12_06;
+    // BGRA colors: bright MTG gold (#FFD23F) + subtle translucent edge + dark contrast outline
+    let gold_bright: u32 = 0xFF_FF_D2_3F;
+    let gold_edge: u32 = 0xCC_F5_BE_32;
+    let dark: u32 = 0xD0_14_0E_04;
 
-    let mut set_px = |x: i32, y: i32, c: u32| {
-        if (0..SZ).contains(&x) && (0..SZ).contains(&y) {
-            px[(y * SZ + x) as usize] = c;
-        }
-    };
+    let arm_x = (w / 4).clamp(12, 32);
+    let arm_y = (h / 4).clamp(12, 32);
+    let corner_t = 5;
+    let edge_t = 3;
 
-    // Draw 4 bold corner focus brackets (length 20px, thickness 5px) + dark 2px outline
-    let arm = 20;
-    let thick = 5;
-    for y in 0..SZ {
-        for x in 0..SZ {
-            let near_left = x < thick;
-            let near_right = x >= SZ - thick;
-            let near_top = y < thick;
-            let near_bot = y >= SZ - thick;
-            let in_h_arm = x < arm || x >= SZ - arm;
-            let in_v_arm = y < arm || y >= SZ - arm;
-            if ((near_top || near_bot) && in_h_arm) || ((near_left || near_right) && in_v_arm) {
-                set_px(x, y, gold);
+    for y in 0..h {
+        for x in 0..w {
+            let dl = x;
+            let dr = w - 1 - x;
+            let dt = y;
+            let db = h - 1 - y;
+            let in_corner_h = dl < arm_x || dr < arm_x;
+            let in_corner_v = dt < arm_y || db < arm_y;
+
+            let is_corner = ((dt < corner_t || db < corner_t) && in_corner_h)
+                || ((dl < corner_t || dr < corner_t) && in_corner_v);
+            let is_edge = dt < edge_t || db < edge_t || dl < edge_t || dr < edge_t;
+            let is_dark_outline = ((dt <= corner_t || db <= corner_t) && (dl <= arm_x || dr <= arm_x))
+                || ((dl <= corner_t || dr <= corner_t) && (dt <= arm_y || db <= arm_y))
+                || (dt == edge_t || db == edge_t || dl == edge_t || dr == edge_t);
+
+            let c = if is_corner {
+                gold_bright
+            } else if is_edge {
+                gold_edge
+            } else if is_dark_outline {
+                dark
             } else {
-                // 1px dark border around brackets for high contrast on bright cards
-                let o_left = x <= thick;
-                let o_right = x >= SZ - thick - 1;
-                let o_top = y <= thick;
-                let o_bot = y >= SZ - thick - 1;
-                let o_h = x <= arm || x >= SZ - arm - 1;
-                let o_v = y <= arm || y >= SZ - arm - 1;
-                if ((o_top || o_bot) && o_h) || ((o_left || o_right) && o_v) {
-                    set_px(x, y, dark);
-                }
-            }
-        }
-    }
-    // Small center dot (4x4 gold with dark border) so exact click point is crystal clear
-    let c = SZ / 2;
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            let d2 = dx * dx + dy * dy;
-            if d2 <= 4 {
-                set_px(c + dx, c + dy, gold);
-            } else if d2 <= 9 {
-                set_px(c + dx, c + dy, dark);
+                0
+            };
+            if c != 0 {
+                px[(y * w + x) as usize] = c;
             }
         }
     }
 
     // Non-null zeroed 1bpp AND-mask required by Wine/Gamescope so 32-bit alpha channel is rendered!
-    let mask_bytes = [0u8; ((SZ * SZ) / 8) as usize];
-    let hbm_mask = CreateBitmap(SZ, SZ, 1, 1, mask_bytes.as_ptr() as *const core::ffi::c_void);
+    let stride = ((w + 15) / 16) * 2; // WORD-aligned row stride for CreateBitmap
+    let mask_bytes = vec![0u8; (stride * h) as usize];
+    let hbm_mask = CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr() as *const core::ffi::c_void);
     let ii = ICONINFO {
         fIcon: 0, // cursor
-        xHotspot: (SZ / 2) as u32,
-        yHotspot: (SZ / 2) as u32,
+        xHotspot: (w / 2) as u32,
+        yHotspot: (h / 2) as u32,
         hbmMask: hbm_mask,
         hbmColor: hbm_color,
     };
@@ -140,8 +157,15 @@ unsafe fn get_gold_focus_cursor() -> HCURSOR {
         DeleteObject(hbm_mask);
     }
     if !hcur.is_null() {
-        GOLD_CURSOR.store(hcur as isize, Ordering::Release);
+        let old = GOLD_CURSOR.swap(hcur as isize, Ordering::AcqRel);
+        BUILT_W.store(w, Ordering::Relaxed);
+        BUILT_H.store(h, Ordering::Relaxed);
+        if old != 0 {
+            DestroyIcon(old as HCURSOR);
+        }
         hcur
+    } else if cached != 0 {
+        cached as HCURSOR
     } else {
         LoadCursorW(core::ptr::null_mut(), IDC_ARROW)
     }

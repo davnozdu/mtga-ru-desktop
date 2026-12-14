@@ -30,6 +30,8 @@ static RES_SEQ: AtomicU32 = AtomicU32::new(0);
 static RES_FOUND: AtomicBool = AtomicBool::new(false);
 static RES_NX_BITS: AtomicU32 = AtomicU32::new(0);
 static RES_NY_BITS: AtomicU32 = AtomicU32::new(0);
+static RES_W_BITS: AtomicU32 = AtomicU32::new(0);
+static RES_H_BITS: AtomicU32 = AtomicU32::new(0);
 
 static FALLBACK_DIRTY: AtomicBool = AtomicBool::new(false);
 static FALLBACK_NX_BITS: AtomicU32 = AtomicU32::new(0);
@@ -139,15 +141,17 @@ pub fn request_smart_back() -> u32 {
 }
 
 /// Poll result of `request_nav` or `request_smart_back`.
-/// `Some(None)` if scan completed with no UI button in that direction, or `None` if still pending.
-pub fn poll_nav_result(prev_seq: u32) -> Option<Option<(f32, f32)>> {
+/// Returns `Some(Some((nx, ny, w_px, h_px)))` if a real UI button was found.
+pub fn poll_nav_result(prev_seq: u32) -> Option<Option<(f32, f32, f32, f32)>> {
     if RES_SEQ.load(Ordering::Acquire) == prev_seq {
         return None;
     }
     if RES_FOUND.load(Ordering::Acquire) {
         let nx = f32::from_bits(RES_NX_BITS.load(Ordering::Relaxed));
         let ny = f32::from_bits(RES_NY_BITS.load(Ordering::Relaxed));
-        Some(Some((nx, ny)))
+        let w = f32::from_bits(RES_W_BITS.load(Ordering::Relaxed));
+        let h = f32::from_bits(RES_H_BITS.load(Ordering::Relaxed));
+        Some(Some((nx, ny, w, h)))
     } else {
         Some(None)
     }
@@ -463,9 +467,11 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     }
 
     if back {
-        if let Some((nx, ny, _ux0, _uy0, _uw, _uh)) = st.find_back_button() {
+        if let Some((nx, ny, _ux0, _uy0, uw, uh)) = st.find_back_button() {
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
+            RES_W_BITS.store(uw.to_bits(), Ordering::Relaxed);
+            RES_H_BITS.store(uh.to_bits(), Ordering::Relaxed);
             RES_FOUND.store(true, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
         } else {
@@ -475,17 +481,17 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     } else if dir != 0 {
         let cur_nx = f32::from_bits(CUR_NX_BITS.load(Ordering::Relaxed));
         let cur_ny = f32::from_bits(CUR_NY_BITS.load(Ordering::Relaxed));
-        if let Some((nx, ny, _ux0, _uy0, _uw, _uh)) = st.navigate(dir, cur_nx, cur_ny) {
+        if let Some((nx, ny, _ux0, _uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
+            RES_W_BITS.store(uw.to_bits(), Ordering::Relaxed);
+            RES_H_BITS.store(uh.to_bits(), Ordering::Relaxed);
             RES_FOUND.store(true, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
         } else {
             RES_FOUND.store(false, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
         }
-    } else if fb {
-        // Fallback box handled visually by golden focus cursor in touch_win.rs
     }
 }
 

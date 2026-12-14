@@ -363,9 +363,10 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     for _ in 0..7 {
                         std::thread::sleep(Duration::from_millis(4));
                         if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
-                            if let Some((rx, ry)) = res {
+                            if let Some((rx, ry, rw, rh)) = res {
                                 nx = rx;
                                 ny = ry;
+                                crate::touch_win::set_focus_size(rw as i32, rh as i32);
                                 // Keep nearest row synced for seamless fallback
                                 let mut best_z = 0;
                                 let mut best_d = f32::MAX;
@@ -431,13 +432,13 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     }
                     if moved {
                         let (bw, bh) = if zone == 0 {
-                            (0.075, 0.065)
+                            (136, 56)
                         } else if zone == 7 {
-                            (0.068, 0.14)
+                            (128, 176) // tall card frame in hand
                         } else {
-                            (0.075, 0.10)
+                            (112, 136) // creature / pack / deck frame
                         };
-                        crate::focus_ui::set_fallback_box(nx, ny, bw, bh);
+                        crate::touch_win::set_focus_size(bw, bh);
                     }
                 }
 
@@ -457,7 +458,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                         }
                     }
                     zone = best_z;
-                    crate::focus_ui::set_fallback_box(nx, ny, 0.042, 0.065);
+                    crate::touch_win::set_focus_size(56, 56);
                     moved = true;
                 }
 
@@ -509,9 +510,10 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     for _ in 0..7 {
                         std::thread::sleep(Duration::from_millis(4));
                         if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
-                            if let Some((bx, by)) = res {
+                            if let Some((bx, by, bw, bh)) = res {
                                 nx = bx;
                                 ny = by;
+                                crate::touch_win::set_focus_size(bw as i32, bh as i32);
                                 crate::touch_win::set_cursor_hidden(false);
                                 crate::touch_win::set_gamepad_input(true);
                                 move_client(hwnd, nx * w, ny * h);
