@@ -88,8 +88,6 @@
     </div>
     <h3 style="font-size:.95rem;margin:16px 0 6px">Установленные переводы</h3>
     <div id="packs-list"></div>
-    <h3 style="font-size:.95rem;margin:16px 0 6px">Найдено в Downloads</h3>
-    <div id="dl-list"></div>
   </div>
 
   <div id="tab-llm" class="panel">
@@ -208,12 +206,6 @@ async function refresh(){
         <button class="danger" onclick="post('/api/packs/delete',{slug:'${esc(p.slug)}'})">✕</button>
       </div>
     </div>`).join('') : '<div class="small">Переводов пока нет — загрузите архив выше.</div>';
-
-  document.getElementById('dl-list').innerHTML = ST.downloads.length ? ST.downloads.map(d=>`
-    <div class="row">
-      <div>${esc(d.name)} <span class="small">${d.is_dir?'папка':d.size_kb+' КБ'}</span></div>
-      <button onclick="post('/api/import',{path:${JSON.stringify(d.path)}})">Импорт</button>
-    </div>`).join('') : '<div class="small">В Downloads архивов не найдено.</div>';
 }
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function uploadFile(){

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
-import { callable, definePlugin } from "@decky/api";
+import { callable, definePlugin, openFilePicker } from "@decky/api";
 import {
   ButtonItem,
   ConfirmModal,
@@ -149,6 +149,37 @@ function Content() {
     }
   };
 
+  const onBrowseImport = async () => {
+    try {
+      // Derive user's home/Downloads from game_dir if available
+      let startDir = "/home";
+      if (st?.patch?.game_dir) {
+        const m = st.patch.game_dir.match(/^(\/home\/[^/]+)/);
+        if (m) startDir = `${m[1]}/Downloads`;
+      }
+      const res = await openFilePicker(
+        0 as any, // FileSelectionType.FILE
+        startDir,
+        true,
+        true,
+        undefined,
+        ["zip", "txt", "json", "bin"],
+        false,
+        true
+      );
+      const chosen = res?.realpath || res?.path;
+      if (chosen) {
+        await run(() => importArchive(chosen), `Импорт ${chosen.split("/").pop()}...`);
+      }
+    } catch (e) {
+      // User cancelled picker or picker error
+      const msg = String(e);
+      if (!msg.toLowerCase().includes("cancel")) {
+        setNotice(`Ошибка выбора файла: ${msg}`);
+      }
+    }
+  };
+
   const openLog = async () => {
     const text = await getLog();
     showModal(
@@ -254,24 +285,22 @@ function Content() {
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <Field
-            label="Полный интерфейс (Wi-Fi / Браузер)"
-            description={`Загрузка архивов, ключи LLM, правка карт: ${st.web_url}`}
-          />
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            description="Выбрать .zip (BepInEx/XUnity), .txt, pack.json или dict.bin"
+            onClick={onBrowseImport}
+          >
+            📂 Обзор — импорт архива
+          </ButtonItem>
         </PanelSectionRow>
 
-        {st.downloads.slice(0, 5).map((d) => (
-          <PanelSectionRow key={d.path}>
-            <ButtonItem
-              layout="below"
-              disabled={busy}
-              description={d.is_dir ? "Папка" : `${d.size_kb} КБ`}
-              onClick={() => run(() => importArchive(d.path), `Импорт ${d.name}...`)}
-            >
-              Импорт: {d.name}
-            </ButtonItem>
-          </PanelSectionRow>
-        ))}
+        <PanelSectionRow>
+          <Field
+            label="Загрузка с телефона / ПК по Wi-Fi"
+            description={`Откройте в браузере: ${st.web_url}`}
+          />
+        </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="Нейросеть и проверка">
