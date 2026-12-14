@@ -1,0 +1,22 @@
+[package]
+name = "mtga-ru-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["full"]
+# Lightweight feature set for in-process DLL/dylib agent (only dict + regex)
+agent = []
+# Full feature set for desktop/SteamOS app (compiler, zip, sqlite, llm, updater, patcher)
+full = ["dep:zip", "dep:serde", "dep:serde_json", "dep:rusqlite", "dep:ureq", "dep:sha2", "dep:hex"]
+
+[dependencies]
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+ureq = { version = "2", features = ["json"], optional = true }
+sha2 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }

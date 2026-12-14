@@ -1,0 +1,349 @@
+import { useEffect, useState, useCallback } from "react";
+import { callable, definePlugin } from "@decky/api";
+import {
+  ButtonItem,
+  ConfirmModal,
+  Field,
+  PanelSection,
+  PanelSectionRow,
+  ToggleField,
+  showModal,
+} from "@decky/ui";
+import { FaLanguage } from "react-icons/fa";
+
+interface PackMeta {
+  slug: string;
+  name: string;
+  pairs: number;
+  regex_count: number;
+  bytes: number;
+}
+
+interface DownloadItem {
+  name: string;
+  path: string;
+  size_kb: number;
+  is_dir: boolean;
+}
+
+interface StatusResponse {
+  version: string;
+  patch: {
+    os: string;
+    game_found: boolean;
+    game_dir: string;
+    agent_installed: boolean;
+    dict_deployed: boolean;
+    launch_options_ok: boolean;
+  };
+  active_pack: string;
+  packs: PackMeta[];
+  fit: boolean;
+  font_fix: boolean;
+  marquee: boolean;
+  original: boolean;
+  show_orig: boolean;
+  web_url: string;
+  downloads: DownloadItem[];
+  llm: {
+    has_key: boolean;
+    model: string;
+    progress: {
+      running: boolean;
+      done: number;
+      total: number;
+      accepted: number;
+      last_message: string;
+    };
+  };
+}
+
+interface ActionResult {
+  ok?: boolean;
+  message?: string;
+  error?: string;
+  available?: boolean;
+  current?: string;
+  latest?: string;
+  checked?: number;
+  issues?: { en: string; ru: string; reason: string }[];
+}
+
+const getStatus = callable<[], StatusResponse>("get_status");
+const patchGame = callable<[], ActionResult>("patch_game");
+const unpatchGame = callable<[], ActionResult>("unpatch_game");
+const launchGame = callable<[], ActionResult>("launch_game");
+const importArchive = callable<[path: string], ActionResult>("import_archive");
+const selectPack = callable<[slug: string], ActionResult>("select_pack");
+const rebuildPack = callable<[], ActionResult>("rebuild_pack");
+const setFlags = callable<[fit: boolean, font_fix: boolean, marquee: boolean, original: boolean], ActionResult>("set_flags");
+const setShowOrig = callable<[enabled: boolean], ActionResult>("set_show_orig");
+const validatePack = callable<[], ActionResult>("validate_pack");
+const llmStart = callable<[only_missing: boolean], ActionResult>("llm_start");
+const llmStop = callable<[], ActionResult>("llm_stop");
+const checkUpdate = callable<[], ActionResult>("check_update");
+const getLog = callable<[], string>("get_log");
+
+function Content() {
+  const [st, setSt] = useState<StatusResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await getStatus();
+      if (data && data.patch) setSt(data);
+    } catch (e) {
+      setNotice(`Ошибка: ${String(e)}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const id = setInterval(refresh, 3000);
+    return () => clearInterval(id);
+  }, [refresh]);
+
+  const run = async (fn: () => Promise<ActionResult>, msg?: string) => {
+    setBusy(true);
+    if (msg) setNotice(msg);
+    try {
+      const res = await fn();
+      if (res.error) setNotice(`Ошибка: ${res.error}`);
+      else if (res.message) setNotice(res.message);
+      else setNotice("Готово");
+      await refresh();
+    } catch (e) {
+      setNotice(`Ошибка: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCheckUpdate = async () => {
+    setBusy(true);
+    setNotice("Проверяю обновления...");
+    try {
+      const u = await checkUpdate();
+      if (u.error) setNotice(`Ошибка: ${u.error}`);
+      else if (u.available) setNotice(`Доступна новая версия v${u.latest} (текущая v${u.current})`);
+      else setNotice(`Установлена последняя версия v${u.current}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onValidate = async () => {
+    setBusy(true);
+    setNotice("Проверяю перевод...");
+    try {
+      const r = await validatePack();
+      setNotice(`Проверено: ${r.checked ?? 0}, замечаний: ${r.issues?.length ?? 0}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openLog = async () => {
+    const text = await getLog();
+    showModal(
+      <ConfirmModal
+        strTitle="Лог mtga_ru.log"
+        strDescription={
+          <div style={{ fontSize: "11px", whiteSpace: "pre-wrap", maxHeight: "320px", overflowY: "auto", fontFamily: "monospace" }}>
+            {text}
+          </div>
+        }
+        strOKButtonText="Закрыть"
+        bAlertDialog
+      />
+    );
+  };
+
+  if (!st) {
+    return (
+      <PanelSection title="MTGA RU Native">
+        <PanelSectionRow><Field label="Запуск Rust-ядра..." /></PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  const ready = st.patch.agent_installed && st.patch.launch_options_ok && st.patch.dict_deployed;
+  const active = st.packs.find((p) => p.slug === st.active_pack);
+
+  return (
+    <>
+      <PanelSection title={`MTGA RU v${st.version}`}>
+        <PanelSectionRow>
+          <Field
+            label="Статус"
+            description={
+              !st.patch.game_found
+                ? "MTG Arena не найдена"
+                : ready
+                ? `Готов · ${active ? `${active.name} (${active.pairs} пар)` : "dict.bin"}`
+                : "Нажмите «Пропатчить игру»"
+            }
+          >
+            <span style={{ color: ready ? "#4ade80" : "#facc15", fontWeight: 600 }}>
+              {ready ? "Готов" : "Настройка"}
+            </span>
+          </Field>
+        </PanelSectionRow>
+
+        {notice && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", color: "#93c5fd", whiteSpace: "pre-wrap" }}>{notice}</div>
+          </PanelSectionRow>
+        )}
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !st.patch.game_found} onClick={() => run(launchGame, "Запуск MTG Arena...")}>
+            ▶ Запустить игру
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !st.patch.game_found} onClick={() => run(patchGame, "Патчинг игры...")}>
+            ⚡ Пропатчить игру
+          </ButtonItem>
+        </PanelSectionRow>
+
+        {ready && (
+          <PanelSectionRow>
+            <ToggleField
+              label="Показать оригинал (EN)"
+              description="Мгновенное переключение РУ ↔ EN в игре"
+              checked={st.show_orig}
+              disabled={busy}
+              onChange={(v) => run(() => setShowOrig(v))}
+            />
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+
+      <PanelSection title="Переводы и архивы">
+        {st.packs.map((p) => (
+          <PanelSectionRow key={p.slug}>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description={`${p.pairs} пар · ${Math.round(p.bytes / 1024)} КБ`}
+              onClick={() => run(() => selectPack(p.slug))}
+            >
+              {p.slug === st.active_pack ? `✓ ${p.name}` : p.name}
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => run(rebuildPack, "Пересборка dict.bin...")}>
+            ↻ Пересобрать перевод (dict.bin)
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <Field
+            label="Полный интерфейс (Wi-Fi / Браузер)"
+            description={`Загрузка архивов, ключи LLM, правка карт: ${st.web_url}`}
+          />
+        </PanelSectionRow>
+
+        {st.downloads.slice(0, 5).map((d) => (
+          <PanelSectionRow key={d.path}>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description={d.is_dir ? "Папка" : `${d.size_kb} КБ`}
+              onClick={() => run(() => importArchive(d.path), `Импорт ${d.name}...`)}
+            >
+              Импорт: {d.name}
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
+      </PanelSection>
+
+      <PanelSection title="Нейросеть и проверка">
+        {st.llm.progress.last_message && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "11px", color: "#a7f3d0" }}>{st.llm.progress.last_message}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy || st.llm.progress.running}
+            description={st.llm.has_key ? `Модель: ${st.llm.model}` : `Укажите API-ключ в ${st.web_url}`}
+            onClick={() => run(() => llmStart(true), "Запуск доперевода нейросетью...")}
+          >
+            ⇩ Доперевести новое (LLM)
+          </ButtonItem>
+        </PanelSectionRow>
+        {st.llm.progress.running && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={() => run(llmStop, "Остановка...")}>
+              Остановить перевод
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={onValidate}>
+            Проверить перевод
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Настройки и обновления">
+        <PanelSectionRow>
+          <ToggleField
+            label="Фикс кириллицы (RU шрифт)"
+            checked={st.font_fix}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(st.fit, v, st.marquee, st.original))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Автоподгонка шрифта"
+            checked={st.fit}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(v, st.font_fix, st.marquee, st.original))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Листание длинного текста"
+            checked={st.marquee}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, v, st.original))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={onCheckUpdate}>
+            Проверить обновления
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={openLog}>
+            Показать лог (mtga_ru.log)
+          </ButtonItem>
+        </PanelSectionRow>
+        {st.patch.agent_installed && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={() => run(unpatchGame, "Удаление патча...")}>
+              Отключить и удалить патч
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </>
+  );
+}
+
+export default definePlugin(() => ({
+  name: "MTGA RU Native",
+  titleView: <div style={{ fontWeight: 700 }}>MTGA RU Native</div>,
+  content: <Content />,
+  icon: <FaLanguage />,
+  onDismount() {},
+}));

@@ -1,0 +1,22 @@
+{
+  "name": "mtga-ru-decky",
+  "version": "1.0.0",
+  "description": "MTGA RU Native (Rust) Decky Loader Plugin for SteamOS",
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c"
+  },
+  "dependencies": {
+    "@decky/api": "^1.0.0",
+    "@decky/ui": "^4.0.0",
+    "react-icons": "^5.3.0"
+  },
+  "devDependencies": {
+    "@decky/rollup": "^1.0.0",
+    "@types/react": "^18.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "rollup": "^4.24.0",
+    "typescript": "^5.6.0"
+  }
+}

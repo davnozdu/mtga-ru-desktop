@@ -1,0 +1,30 @@
+[package]
+name = "mtga-ru-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mtga_ru"
+crate-type = ["cdylib"]
+
+[dependencies]
+mtga-ru-core = { path = "../mtga-ru-core", default-features = false, features = ["agent"] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+retour = { version = "0.3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

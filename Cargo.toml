@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mtga-ru-core",
+    "crates/mtga-ru-agent",
+    "crates/mtga-ru-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["davnozdu"]
+repository = "https://github.com/davnozdu/mtga-ru-desktop"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

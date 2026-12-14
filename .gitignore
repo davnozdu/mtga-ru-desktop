@@ -1,0 +1,8 @@
+/target/
+/dist/
+decky-plugin/node_modules/
+decky-plugin/dist/
+decky-plugin/bin/
+.DS_Store
+*.log
+*.tmp

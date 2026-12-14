@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MTGA RU — Лаунчер</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --b:#30363d; --fg:#e6edf3; --mut:#8b949e; --acc:#238636; --blue:#1f6feb; --red:#da3633; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  .badge { font-size: .78rem; padding: 3px 9px; border-radius: 99px; background: #21262d; color: var(--mut); }
+  .hero { background: var(--card); border: 1px solid var(--b); border-radius: 14px; padding: 20px; margin-bottom: 16px; }
+  .hero-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  button { border: 0; border-radius: 9px; padding: 11px 16px; font-size: .95rem; font-weight: 600; cursor: pointer; color: #fff; background: #30363d; }
+  button.play { background: var(--acc); font-size: 1.05rem; grid-column: 1 / -1; padding: 14px; }
+  button.primary { background: var(--blue); }
+  button.danger { background: var(--red); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .status-line { display: flex; justify-content: space-between; font-size: .9rem; margin: 4px 0; }
+  .ok { color: #3fb950; font-weight: 600; }
+  .warn { color: #d29922; font-weight: 600; }
+  .err { color: #f85149; font-weight: 600; }
+  #toast { margin-top: 10px; font-size: .88rem; color: #79c0ff; min-height: 18px; white-space: pre-wrap; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tab { background: var(--card); border: 1px solid var(--b); color: var(--mut); padding: 8px 13px; border-radius: 8px; font-size: .88rem; }
+  .tab.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .panel { display: none; background: var(--card); border: 1px solid var(--b); border-radius: 12px; padding: 16px; }
+  .panel.active { display: block; }
+  input, select { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--b); border-radius: 8px; padding: 9px 11px; margin: 6px 0 10px; font-size: .92rem; }
+  label { font-size: .86rem; color: var(--mut); display: block; margin-top: 6px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid #21262d; }
+  .row:last-child { border-bottom: 0; }
+  .chk { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--fg); font-size: .92rem; }
+  .chk input { width: auto; margin: 0; }
+  pre { background: var(--bg); border: 1px solid var(--b); border-radius: 8px; padding: 12px; font-size: .8rem; overflow: auto; max-height: 300px; white-space: pre-wrap; }
+  .small { font-size: .82rem; color: var(--mut); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>MTGA RU <span class="badge" id="ver">v...</span></h1>
+    <button onclick="checkUpdate()" style="padding:7px 12px;font-size:.82rem">Проверить обновления</button>
+  </header>
+
+  <div class="hero">
+    <div class="status-line"><span>Игра:</span><span id="st-game">...</span></div>
+    <div class="status-line"><span>Патч (Rust):</span><span id="st-patch">...</span></div>
+    <div class="status-line"><span>Активный перевод:</span><span id="st-pack">...</span></div>
+    <div class="hero-btns">
+      <button class="play" id="btn-play" onclick="post('/api/launch')">▶ Запустить игру</button>
+      <button class="primary" onclick="post('/api/patch')">⚡ Пропатчить игру</button>
+      <button onclick="toggleOrig()" id="btn-orig">РУ ↔ EN (F9)</button>
+    </div>
+    <div id="toast"></div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="openTab('packs',this)">Переводы</button>
+    <button class="tab" onclick="openTab('llm',this)">Нейросеть</button>
+    <button class="tab" onclick="openTab('cards',this)">Правка карт</button>
+    <button class="tab" onclick="openTab('check',this)">Проверка</button>
+    <button class="tab" onclick="openTab('settings',this)">Настройки и лог</button>
+  </div>
+
+  <div id="tab-packs" class="panel active">
+    <label>Загрузить архив (.zip BepInEx/XUnity, .txt, pack.json, dict.bin):</label>
+    <input type="file" id="upfile" accept=".zip,.txt,.json,.bin">
+    <div style="display:flex;gap:8px">
+      <button class="primary" onclick="uploadFile()">Загрузить и собрать</button>
+      <button onclick="post('/api/packs/rebuild')">↻ Пересобрать dict.bin</button>
+    </div>
+    <h3 style="font-size:.95rem;margin:16px 0 6px">Установленные переводы</h3>
+    <div id="packs-list"></div>
+    <h3 style="font-size:.95rem;margin:16px 0 6px">Найдено в Downloads</h3>
+    <div id="dl-list"></div>
+  </div>
+
+  <div id="tab-llm" class="panel">
+    <label>Провайдер (OpenAI-совместимый API):</label>
+    <select id="llm-preset" onchange="applyPreset()">
+      <option value="https://api.deepseek.com/v1">DeepSeek (api.deepseek.com)</option>
+      <option value="https://ollama.com/v1">Ollama Cloud (ollama.com)</option>
+      <option value="custom">Свой URL...</option>
+    </select>
+    <input id="llm-url" placeholder="https://api.deepseek.com/v1">
+    <label>API-ключ (после сохранения не показывается):</label>
+    <input id="llm-key" type="password" placeholder="sk-...">
+    <label>Модель:</label>
+    <input id="llm-model" placeholder="deepseek-chat">
+    <label>Потоков (1–4):</label>
+    <input id="llm-threads" type="number" min="1" max="4" value="2">
+    <button onclick="saveLlm()">Сохранить настройки нейросети</button>
+    <hr style="border-color:#21262d;margin:14px 0">
+    <div class="chk"><input type="checkbox" id="ex-ui" checked> Интерфейс</div>
+    <div class="chk"><input type="checkbox" id="ex-names" checked> Названия карт</div>
+    <div class="chk"><input type="checkbox" id="ex-texts" checked> Тексты карт</div>
+    <div class="chk"><input type="checkbox" id="ex-flavor"> Цитаты (flavor text)</div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="primary" onclick="startLlm(true)">⇩ Доперевести новое</button>
+      <button onclick="startLlm(false)">↻ Перевести всё заново</button>
+      <button class="danger" onclick="post('/api/llm/stop')">Стоп</button>
+    </div>
+    <div id="llm-prog" class="small" style="margin-top:10px"></div>
+  </div>
+
+  <div id="tab-cards" class="panel">
+    <label>Поиск по английскому или русскому названию:</label>
+    <div style="display:flex;gap:8px">
+      <input id="card-q" placeholder="Например: Lightning Bolt или Удар молнии" onkeydown="if(event.key==='Enter')searchCards()">
+      <button class="primary" onclick="searchCards()">Найти</button>
+    </div>
+    <div id="card-res"></div>
+  </div>
+
+  <div id="tab-check" class="panel">
+    <button class="primary" onclick="runValidate()">Проверить активный перевод</button>
+    <div id="val-res" style="margin-top:12px"></div>
+  </div>
+
+  <div id="tab-settings" class="panel">
+    <div class="chk"><input type="checkbox" id="f-font" onchange="saveFlags()"> Фикс кириллицы (RU шрифт)</div>
+    <div class="chk"><input type="checkbox" id="f-fit" onchange="saveFlags()"> Автоподгонка размера шрифта</div>
+    <div class="chk"><input type="checkbox" id="f-marq" onchange="saveFlags()"> Листание длинного текста</div>
+    <div class="chk"><input type="checkbox" id="f-orig" onchange="saveFlags()"> Переключатель РУ ↔ EN (F9)</div>
+    <label>Свой путь к папке игры (если не нашлась автоматически):</label>
+    <div style="display:flex;gap:8px">
+      <input id="custom-dir" placeholder="/path/to/MTGA">
+      <button onclick="saveGameDir()">Сохранить</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="danger" onclick="post('/api/unpatch')">Удалить патч</button>
+      <button onclick="loadLog()">Обновить лог</button>
+    </div>
+    <pre id="log-box" style="margin-top:12px">Нажмите «Обновить лог»</pre>
+  </div>
+</div>
+
+<script>
+let ST = null;
+function toast(m){ document.getElementById('toast').textContent = m || ''; }
+function openTab(id, el){
+  document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  document.getElementById('tab-'+id).classList.add('active');
+  el.classList.add('active');
+  if(id==='settings') loadLog();
+}
+async function post(url, body){
+  toast('Выполняю...');
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: body?JSON.stringify(body):'{}'});
+  const j = await r.json();
+  toast(j.ok ? (j.message||'Готово') : ('Ошибка: '+(j.error||'неизвестно')));
+  await refresh();
+}
+async function refresh(){
+  const r = await fetch('/api/status');
+  ST = await r.json();
+  document.getElementById('ver').textContent = 'v'+ST.version+' · '+ST.patch.os;
+  document.getElementById('st-game').innerHTML = ST.patch.game_found
+    ? `<span class="ok">Найдена</span> <span class="small">(${ST.patch.game_dir})</span>`
+    : `<span class="err">Не найдена</span>`;
+  const ok = ST.patch.agent_installed && ST.patch.launch_options_ok && ST.patch.dict_deployed;
+  document.getElementById('st-patch').innerHTML = ok
+    ? `<span class="ok">Готов</span>`
+    : `<span class="warn">Не настроен (нажмите «Пропатчить игру»)</span>`;
+  const ap = ST.packs.find(p=>p.slug===ST.active_pack);
+  document.getElementById('st-pack').textContent = ap ? `${ap.name} (${ap.pairs} пар)` : 'Не выбран';
+  document.getElementById('btn-orig').textContent = ST.show_orig ? 'Сейчас: Оригинал (EN) → Вкл. RU' : 'Сейчас: Русский (RU) → Показать EN';
+
+  document.getElementById('f-font').checked = ST.font_fix;
+  document.getElementById('f-fit').checked = ST.fit;
+  document.getElementById('f-marq').checked = ST.marquee;
+  document.getElementById('f-orig').checked = ST.original;
+  document.getElementById('llm-url').value = ST.llm.base_url;
+  document.getElementById('llm-model').value = ST.llm.model;
+  document.getElementById('llm-threads').value = ST.llm.threads;
+  document.getElementById('llm-key').placeholder = ST.llm.has_key ? 'Ключ сохранён (введите новый для замены)' : 'sk-...';
+  if(ST.llm.progress && ST.llm.progress.last_message) {
+    document.getElementById('llm-prog').textContent = ST.llm.progress.last_message;
+  }
+
+  document.getElementById('packs-list').innerHTML = ST.packs.length ? ST.packs.map(p=>`
+    <div class="row">
+      <div><b>${p.slug===ST.active_pack?'✓ ':''}${esc(p.name)}</b><div class="small">${p.pairs} пар · ${p.regex_count} рег. · ${Math.round(p.bytes/1024)} КБ</div></div>
+      <div style="display:flex;gap:6px">
+        ${p.slug!==ST.active_pack?`<button class="primary" onclick="post('/api/packs/select',{slug:'${esc(p.slug)}'})">Выбрать</button>`:''}
+        <button class="danger" onclick="post('/api/packs/delete',{slug:'${esc(p.slug)}'})">✕</button>
+      </div>
+    </div>`).join('') : '<div class="small">Переводов пока нет — загрузите архив выше.</div>';
+
+  document.getElementById('dl-list').innerHTML = ST.downloads.length ? ST.downloads.map(d=>`
+    <div class="row">
+      <div>${esc(d.name)} <span class="small">${d.is_dir?'папка':d.size_kb+' КБ'}</span></div>
+      <button onclick="post('/api/import',{path:${JSON.stringify(d.path)}})">Импорт</button>
+    </div>`).join('') : '<div class="small">В Downloads архивов не найдено.</div>';
+}
+function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function uploadFile(){
+  const f = document.getElementById('upfile').files[0];
+  if(!f){ toast('Выберите файл'); return; }
+  toast('Загрузка и компиляция dict.bin...');
+  const r = await fetch('/api/upload', {method:'POST', headers:{'X-Filename': encodeURIComponent(f.name)}, body: f});
+  const j = await r.json();
+  toast(j.ok ? j.message : ('Ошибка: '+j.error));
+  await refresh();
+}
+async function toggleOrig(){ await post('/api/orig', {enabled: !ST.show_orig}); }
+async function saveFlags(){
+  await post('/api/flags', {
+    font_fix: document.getElementById('f-font').checked,
+    fit: document.getElementById('f-fit').checked,
+    marquee: document.getElementById('f-marq').checked,
+    original: document.getElementById('f-orig').checked
+  });
+}
+async function saveGameDir(){ await post('/api/game-dir', {path: document.getElementById('custom-dir').value}); }
+function applyPreset(){
+  const v = document.getElementById('llm-preset').value;
+  if(v !== 'custom') document.getElementById('llm-url').value = v;
+}
+async function saveLlm(){
+  await post('/api/llm/config', {
+    base_url: document.getElementById('llm-url').value,
+    api_key: document.getElementById('llm-key').value,
+    model: document.getElementById('llm-model').value,
+    threads: parseInt(document.getElementById('llm-threads').value||'2', 10)
+  });
+  document.getElementById('llm-key').value = '';
+}
+async function startLlm(only_missing){
+  await post('/api/llm/start', {
+    ui: document.getElementById('ex-ui').checked,
+    names: document.getElementById('ex-names').checked,
+    texts: document.getElementById('ex-texts').checked,
+    flavor: document.getElementById('ex-flavor').checked,
+    only_missing
+  });
+}
+async function searchCards(){
+  const q = document.getElementById('card-q').value.trim();
+  const r = await fetch('/api/cards/search?q='+encodeURIComponent(q));
+  const list = await r.json();
+  document.getElementById('card-res').innerHTML = list.map((c,i)=>`
+    <div style="border-bottom:1px solid #21262d;padding:10px 0">
+      <div class="small">${esc(c.en)}</div>
+      <div style="display:flex;gap:6px;margin-top:4px">
+        <input id="ce-${i}" value="${esc(c.ru)}" style="margin:0">
+        <button class="primary" onclick="saveCard(${JSON.stringify(c.en)}, 'ce-${i}')">Сохранить</button>
+      </div>
+    </div>`).join('') || '<div class="small">Ничего не найдено</div>';
+}
+async function saveCard(en, inputId){
+  const ru = document.getElementById(inputId).value;
+  await post('/api/cards/edit', {en, ru});
+}
+async function runValidate(){
+  document.getElementById('val-res').textContent = 'Проверка...';
+  const r = await fetch('/api/validate', {method:'POST'});
+  const j = await r.json();
+  document.getElementById('val-res').innerHTML =
+    `<div class="ok">Проверено: ${j.checked}, корректных: ${j.ok}, замечаний: ${j.issues.length}</div>` +
+    j.issues.slice(0,50).map(x=>`<div class="row"><div><div class="small">${esc(x.en)}</div><div>${esc(x.ru)}</div><div class="err small">${esc(x.reason)}</div></div></div>`).join('');
+}
+async function loadLog(){
+  const r = await fetch('/api/log');
+  const j = await r.json();
+  document.getElementById('log-box').textContent = j.log;
+}
+async function checkUpdate(){
+  toast('Проверяю обновления на GitHub...');
+  const r = await fetch('/api/update/check');
+  const j = await r.json();
+  if(j.error){ toast('Ошибка: '+j.error); return; }
+  toast(j.available
+    ? `Доступна новая версия v${j.latest} (текущая v${j.current})! Скачать: ${j.download_url}`
+    : `Установлена последняя версия v${j.current}`);
+}
+refresh();
+setInterval(async ()=>{
+  if(ST && ST.llm && ST.llm.progress && ST.llm.progress.running){
+    const r = await fetch('/api/llm/progress');
+    const p = await r.json();
+    document.getElementById('llm-prog').textContent = p.last_message;
+    if(!p.running) refresh();
+  }
+}, 2000);
+</script>
+</body>
+</html>

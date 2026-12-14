@@ -1,0 +1,11 @@
+{
+  "name": "MTGA RU Native",
+  "author": "davnozdu",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["translation", "mtga", "russian", "rust"],
+    "description": "Сверхбыстрый нативный русификатор MTG Arena на Rust (без BepInEx). Кириллица, загрузка архивов, доперевод нейросетью, правка карт, проверка, автообновление, установка в 1 клик.",
+    "image": ""
+  }
+}
