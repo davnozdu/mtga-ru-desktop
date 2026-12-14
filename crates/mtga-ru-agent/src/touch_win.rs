@@ -13,12 +13,16 @@ use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-    KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowCursor,
-    GWLP_WNDPROC, IDC_ARROW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+    CallWindowProcW, CreateIconIndirect, DefWindowProcW, EnumWindows, GetWindowThreadProcessId,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
+    ShowCursor, GWLP_WNDPROC, HCURSOR, ICONINFO, IDC_ARROW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
 };
 
 const TIMER_LONG_PRESS: usize = 0x4D54_4701;
@@ -30,6 +34,116 @@ static MTGA_HWND: AtomicIsize = AtomicIsize::new(0);
 static HIDE_CURSOR: AtomicBool = AtomicBool::new(true);
 static GAMEPAD_INPUT: AtomicBool = AtomicBool::new(false);
 static CURSOR_HIDDEN_ONCE: AtomicBool = AtomicBool::new(false);
+static GOLD_CURSOR: AtomicIsize = AtomicIsize::new(0);
+
+/// Creates a crisp 48x48 MTG-Gold focus bracket cursor (`[ + ]`) once, rendered by the compositor at 0% CPU.
+unsafe fn get_gold_focus_cursor() -> HCURSOR {
+    let cached = GOLD_CURSOR.load(Ordering::Acquire);
+    if cached != 0 {
+        return cached as HCURSOR;
+    }
+    const SZ: i32 = 48;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: SZ,
+            biHeight: -SZ, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [core::mem::zeroed()],
+    };
+    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+    let hbm_color = CreateDIBSection(
+        core::ptr::null_mut(),
+        &bmi,
+        DIB_RGB_COLORS,
+        &mut bits,
+        core::ptr::null_mut(),
+        0,
+    );
+    if hbm_color.is_null() || bits.is_null() {
+        return LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
+    }
+    let px = core::slice::from_raw_parts_mut(bits as *mut u32, (SZ * SZ) as usize);
+    px.fill(0);
+
+    // BGRA colors (premultiplied alpha): dark outline + bright MTG gold (#FFD23F)
+    let gold: u32 = 0xFF_FF_D2_3F;
+    let dark: u32 = 0xD0_18_12_06;
+
+    let mut set_px = |x: i32, y: i32, c: u32| {
+        if (0..SZ).contains(&x) && (0..SZ).contains(&y) {
+            px[(y * SZ + x) as usize] = c;
+        }
+    };
+
+    // Draw 4 bold corner focus brackets (length 14px, thickness 4px) + dark 1px outline
+    let arm = 14;
+    let thick = 4;
+    for y in 0..SZ {
+        for x in 0..SZ {
+            let near_left = x < thick;
+            let near_right = x >= SZ - thick;
+            let near_top = y < thick;
+            let near_bot = y >= SZ - thick;
+            let in_h_arm = x < arm || x >= SZ - arm;
+            let in_v_arm = y < arm || y >= SZ - arm;
+            if ((near_top || near_bot) && in_h_arm) || ((near_left || near_right) && in_v_arm) {
+                set_px(x, y, gold);
+            } else {
+                // 1px dark border around brackets for high contrast on bright cards
+                let o_left = x <= thick;
+                let o_right = x >= SZ - thick - 1;
+                let o_top = y <= thick;
+                let o_bot = y >= SZ - thick - 1;
+                let o_h = x <= arm || x >= SZ - arm - 1;
+                let o_v = y <= arm || y >= SZ - arm - 1;
+                if ((o_top || o_bot) && o_h) || ((o_left || o_right) && o_v) {
+                    set_px(x, y, dark);
+                }
+            }
+        }
+    }
+    // Small center dot (4x4 gold with dark border) so exact click point is crystal clear
+    let c = SZ / 2;
+    for dy in -3..=3 {
+        for dx in -3..=3 {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 4 {
+                set_px(c + dx, c + dy, gold);
+            } else if d2 <= 9 {
+                set_px(c + dx, c + dy, dark);
+            }
+        }
+    }
+
+    let hbm_mask = CreateBitmap(SZ, SZ, 1, 1, core::ptr::null());
+    let ii = ICONINFO {
+        fIcon: 0, // cursor
+        xHotspot: (SZ / 2) as u32,
+        yHotspot: (SZ / 2) as u32,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    let hcur = CreateIconIndirect(&ii) as HCURSOR;
+    DeleteObject(hbm_color);
+    if !hbm_mask.is_null() {
+        DeleteObject(hbm_mask);
+    }
+    if !hcur.is_null() {
+        GOLD_CURSOR.store(hcur as isize, Ordering::Release);
+        hcur
+    } else {
+        LoadCursorW(core::ptr::null_mut(), IDC_ARROW)
+    }
+}
 
 pub fn mtga_hwnd() -> HWND {
     MTGA_HWND.load(Ordering::Acquire) as HWND
@@ -116,9 +230,9 @@ unsafe extern "system" fn touch_wndproc(
             } else {
                 let mut g = 0;
                 while ShowCursor(1) < 0 && g < 8 { g += 1; }
-                let arrow = LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
-                if !arrow.is_null() {
-                    SetCursor(arrow);
+                let cur = get_gold_focus_cursor();
+                if !cur.is_null() {
+                    SetCursor(cur);
                 }
                 return 1;
             }

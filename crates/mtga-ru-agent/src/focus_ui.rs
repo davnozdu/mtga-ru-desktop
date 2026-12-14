@@ -107,11 +107,13 @@ struct UiState {
     m_rt_set_pos: *mut MonoMethod,
     m_rt_set_size: *mut MonoMethod,
     // Pinned GCHandles (64-bit v2)
+    cached_ptr_off: usize,
     h_corners: usize,
     h_canvas_go: usize,
     h_bars: [usize; 4], // top, bottom, left, right RectTransforms
     frame_visible: bool,
     frame_init_tried: bool,
+    logged_first_nav: bool,
 }
 
 /// Request main-thread directional UI button scan. Returns previous sequence number.
@@ -404,11 +406,13 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         m_rt_set_pivot: find_method(mono, cls_rt, b"set_pivot\0", 1),
         m_rt_set_pos: find_method(mono, cls_rt, b"set_anchoredPosition\0", 1),
         m_rt_set_size: find_method(mono, cls_rt, b"set_sizeDelta\0", 1),
+        cached_ptr_off: mono.field_offset(cls_obj, CStr::from_bytes_with_nul_unchecked(b"m_CachedPtr\0")).unwrap_or(0x10),
         h_corners: 0,
         h_canvas_go: 0,
         h_bars: [0; 4],
         frame_visible: false,
         frame_init_tried: false,
+        logged_first_nav: false,
     };
 
     let fn_ptr = (mono.compile_method)(m_es_update);
@@ -459,12 +463,11 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     }
 
     if back {
-        if let Some((nx, ny, ux0, uy0, uw, uh)) = st.find_back_button() {
+        if let Some((nx, ny, _ux0, _uy0, _uw, _uh)) = st.find_back_button() {
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
             RES_FOUND.store(true, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
-            st.draw_frame(ux0, uy0, uw, uh);
         } else {
             RES_FOUND.store(false, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
@@ -472,33 +475,30 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     } else if dir != 0 {
         let cur_nx = f32::from_bits(CUR_NX_BITS.load(Ordering::Relaxed));
         let cur_ny = f32::from_bits(CUR_NY_BITS.load(Ordering::Relaxed));
-        if let Some((nx, ny, ux0, uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
+        if let Some((nx, ny, _ux0, _uy0, _uw, _uh)) = st.navigate(dir, cur_nx, cur_ny) {
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
             RES_FOUND.store(true, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
-            st.draw_frame(ux0, uy0, uw, uh);
         } else {
             RES_FOUND.store(false, Ordering::Release);
             RES_SEQ.fetch_add(1, Ordering::Release);
         }
     } else if fb {
-        let (sw, sh) = st.screen_size();
-        if sw > 10.0 && sh > 10.0 {
-            let nx = f32::from_bits(FALLBACK_NX_BITS.load(Ordering::Relaxed));
-            let ny = f32::from_bits(FALLBACK_NY_BITS.load(Ordering::Relaxed));
-            let wn = f32::from_bits(FALLBACK_W_BITS.load(Ordering::Relaxed));
-            let hn = f32::from_bits(FALLBACK_H_BITS.load(Ordering::Relaxed));
-            let uw = (wn * sw).max(36.0);
-            let uh = (hn * sh).max(36.0);
-            let cx = nx * sw;
-            let cy_unity = (1.0 - ny) * sh;
-            st.draw_frame(cx - uw * 0.5, cy_unity - uh * 0.5, uw, uh);
-        }
+        // Fallback box handled visually by golden focus cursor in touch_win.rs
     }
 }
 
 impl UiState {
+    #[inline]
+    unsafe fn unity_alive(&self, obj: *mut MonoObject) -> bool {
+        if obj.is_null() {
+            return false;
+        }
+        let ptr = *((obj as *const u8).add(self.cached_ptr_off) as *const usize);
+        ptr != 0
+    }
+
     unsafe fn screen_size(&self) -> (f32, f32) {
         let w = unbox_i32(self.mono, self.mono.invoke_no_args(self.m_screen_w, core::ptr::null_mut()));
         let h = unbox_i32(self.mono, self.mono.invoke_no_args(self.m_screen_h, core::ptr::null_mut()));
@@ -571,9 +571,12 @@ impl UiState {
             return false;
         }
         self.frame_init_tried = true;
+        if let Some(log) = LOG_FN {
+            log("фокус-рамка: создаю Canvas...");
+        }
 
         let canvas_go = self.create_go("MTGARU_FocusCanvas");
-        if canvas_go.is_null() {
+        if !self.unity_alive(canvas_go) {
             return false;
         }
         let mut dd_args = [canvas_go as *mut c_void];
@@ -699,6 +702,13 @@ impl UiState {
         if corners_arr.is_null() {
             return None;
         }
+        let first_log = !self.logged_first_nav;
+        if first_log {
+            self.logged_first_nav = true;
+            if let Some(log) = LOG_FN {
+                log(&format!("фокус-рамка: старт скана dir={} screen={}x{} cached_ptr_off=0x{:x}", dir, sw, sh, self.cached_ptr_off));
+            }
+        }
         let arr = self.mono.invoke_no_args(self.m_all_selectables, core::ptr::null_mut());
         if arr.is_null() {
             return None;
@@ -707,6 +717,11 @@ impl UiState {
             return None;
         };
         let len = arr_len(arr).min(256);
+        if first_log {
+            if let Some(log) = LOG_FN {
+                log(&format!("фокус-рамка: найдено Selectables={}", len));
+            }
+        }
         let main_cam = self.mono.invoke_no_args(self.m_camera_main, core::ptr::null_mut());
 
         let mut best_score = f32::MAX;
@@ -718,7 +733,7 @@ impl UiState {
                 continue;
             }
             let sel = *slot;
-            if sel.is_null() {
+            if !self.unity_alive(sel) {
                 continue;
             }
             if !unbox_bool(self.mono, self.mono.invoke_no_args(self.m_is_active_enabled, sel)) {
@@ -728,7 +743,7 @@ impl UiState {
                 continue;
             }
             let tr = self.mono.invoke_no_args(self.m_get_transform, sel);
-            if tr.is_null() || (self.mono.object_get_class)(tr) != self.cls_rt {
+            if !self.unity_alive(tr) || (self.mono.object_get_class)(tr) != self.cls_rt {
                 continue;
             }
 
@@ -741,15 +756,15 @@ impl UiState {
 
             // Determine Canvas render mode (0 = ScreenSpaceOverlay -> corners already in screen pixels)
             let mut render_mode = 0i32;
-            let mut cam = main_cam;
+            let mut cam = if self.unity_alive(main_cam) { main_cam } else { core::ptr::null_mut() };
             let graphic = self.mono.invoke_no_args(self.m_get_target_graphic, sel);
-            if !graphic.is_null() {
+            if self.unity_alive(graphic) {
                 let canvas = self.mono.invoke_no_args(self.m_get_canvas, graphic);
-                if !canvas.is_null() {
+                if self.unity_alive(canvas) {
                     render_mode = unbox_i32(self.mono, self.mono.invoke_no_args(self.m_canvas_render_mode, canvas));
                     if render_mode != 0 {
                         let wcam = self.mono.invoke_no_args(self.m_canvas_world_cam, canvas);
-                        if !wcam.is_null() {
+                        if self.unity_alive(wcam) {
                             cam = wcam;
                         }
                     }
