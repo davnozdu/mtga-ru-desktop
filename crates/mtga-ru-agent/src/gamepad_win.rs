@@ -1,26 +1,26 @@
-//! Native XInput Gamepad controller for MTG Arena on SteamOS (ROG Ally / Steam Deck) & Windows.
+//! Native XInput + Arrow-Key Gamepad controller for MTG Arena (ROG Ally / Steam Deck / Windows).
 //!
 //! Works seamlessly alongside Touch Mode:
-//! - Moving D-Pad or analog stick shows the cursor and snaps/moves smoothly.
+//! - Pressing D-Pad (or Arrow keys) or moving a stick shows the cursor and snaps between UI/board zones.
 //! - Touching the screen hides the cursor again (pure iPad mode).
 //!
-//! Controls:
-//! - D-Pad Down: snap into Hand zone (bottom card fan)
-//! - D-Pad Up: cycle zones (Hand -> Your Board -> Opponent Board -> Top Menu)
-//! - D-Pad Left / Right: step card-by-card in Hand, or across Top Menu / Board slots
-//! - Left / Right Stick: smooth analog cursor movement (with deadzone & acceleration)
+//! D-Pad Zones:
+//! - Zone 0 (Top Menu, y=4.5%): snaps across Главная, Профиль, Колоды, Бустеры, Магазин, Мастерство, Настройки
+//! - Zone 1 (Opponent Board, y=34%)
+//! - Zone 2 (Your Board, y=62%)
+//! - Zone 3 (Hand / Play button, y=91%): steps card-by-card across your hand (and right to Play!)
+//!
+//! Buttons:
 //! - A: Left Click (press & hold supported for dragging cards!)
 //! - X: Right Click (zoom / inspect card)
 //! - Y: Space (Confirm / Pass priority / Resolve)
 //! - B: Esc (Cancel / Back / Close menu)
-//! - LB: Z (Undo action)
-//! - RB: Shift + Enter (Pass Turn)
+//! - LB: Z (Undo), RB: Shift+Enter (Pass Turn)
 //! - LT / RT: Mouse Wheel Down / Up (scroll Collection / Deck Builder)
 //! - Back / View: Live toggle Russian <-> Original (EN)
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use core::ffi::c_void;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
@@ -28,12 +28,13 @@ use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos,
+    EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 #[repr(C)]
@@ -68,6 +69,14 @@ const BTN_A: u16 = 0x1000;
 const BTN_B: u16 = 0x2000;
 const BTN_X: u16 = 0x4000;
 const BTN_Y: u16 = 0x8000;
+
+// Exact normalized X coordinates for MTGA Top Navigation Bar (Главная, Профиль, Колоды, Бустеры, Магазин, Мастерство, Настройки)
+const TOP_MENU_X: &[f32] = &[0.055, 0.135, 0.210, 0.285, 0.360, 0.440, 0.960];
+
+#[inline]
+fn make_lparam(x: i32, y: i32) -> LPARAM {
+    (((y as u16) as usize) << 16 | ((x as u16) as usize)) as LPARAM
+}
 
 unsafe fn load_xinput() -> Option<FnXInputGetState> {
     for dll in [
@@ -108,15 +117,15 @@ unsafe fn get_hwnd() -> HWND {
     hwnd
 }
 
-unsafe fn send_mouse(flags: u32, wheel: i32) {
+unsafe fn send_wheel(delta: i32) {
     let inp = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dx: 0,
                 dy: 0,
-                mouseData: wheel as u32,
-                dwFlags: flags,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -147,13 +156,19 @@ unsafe fn tap_key(vk: u16) {
     send_key(vk, true);
 }
 
+/// Moves both Win32 screen cursor AND posts WM_MOUSEMOVE directly to Unity HWND so hover highlights work under Gamescope!
 unsafe fn move_client(hwnd: HWND, cx: f32, cy: f32) {
-    let mut pt = POINT {
-        x: cx as i32,
-        y: cy as i32,
-    };
+    let ix = cx as i32;
+    let iy = cy as i32;
+    let mut pt = POINT { x: ix, y: iy };
     ClientToScreen(hwnd, &mut pt);
     SetCursorPos(pt.x, pt.y);
+    PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(ix, iy));
+}
+
+#[inline]
+unsafe fn key_down(vk: i32) -> bool {
+    (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
 }
 
 fn stick_axis(raw: i16) -> f32 {
@@ -170,39 +185,30 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
     let _ = std::thread::Builder::new()
         .name("mtga-ru-gamepad".into())
         .spawn(move || unsafe {
-            let Some(xinput_get_state) = load_xinput() else {
-                on_log("геймпад: XInput DLL не найдена, выкл");
-                return;
-            };
-            on_log("геймпад (XInput): активен (крестовина = зоны/рука, стик = курсор, A=клик, X=карта, Y=Space, B=Esc, Back=РУ/EN)");
+            let xinput_get_state = load_xinput();
+            on_log(&format!(
+                "геймпад: активен (XInput={}, стрелки=вкл; крестовина = меню/рука/стол, A=клик, X=карта, Y=Space, B=Esc)",
+                xinput_get_state.is_some()
+            ));
 
-            // Normalized cursor position inside MTGA client window [0.0..1.0]
-            let mut nx: f32 = 0.50;
-            let mut ny: f32 = 0.50;
-            // Zone rows: 0 = Top Menu (6%), 1 = Opp Board (34%), 2 = Your Board (62%), 3 = Hand (92%)
-            let zone_y: [f32; 4] = [0.06, 0.34, 0.62, 0.92];
-            let mut zone: usize = 3;
+            // Start at Top Menu (Главная) so D-Pad Left/Right immediately switches Главная/Профиль/Колоды!
+            let mut top_idx: usize = 0;
+            let mut nx: f32 = TOP_MENU_X[0];
+            let mut ny: f32 = 0.045;
+            // Zones: 0 = Top Menu (4.5%), 1 = Opp Board (34%), 2 = Your Board (62%), 3 = Hand / Play (91%)
+            let zone_y: [f32; 4] = [0.045, 0.34, 0.62, 0.91];
+            let mut zone: usize = 0;
 
             let mut prev_btns: u16 = 0;
+            let mut prev_arrows: u8 = 0;
             let mut wheel_cd: u8 = 0;
+            let mut logged_pad = false;
 
             loop {
                 std::thread::sleep(Duration::from_millis(16)); // ~60 Hz
-                let mut state = XInputState::default();
-                let mut found = false;
-                for idx in 0..4u32 {
-                    if xinput_get_state(idx, &mut state) == 0 {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    std::thread::sleep(Duration::from_millis(250));
-                    continue;
-                }
-
                 let hwnd = get_hwnd();
                 if hwnd.is_null() {
+                    std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
                 let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -212,53 +218,85 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let w = (rect.right - rect.left).max(1) as f32;
                 let h = (rect.bottom - rect.top).max(1) as f32;
 
-                let g = state.gamepad;
+                // Poll XInput (0..4)
+                let mut g = XInputGamepad::default();
+                if let Some(get_state) = xinput_get_state {
+                    let mut st = XInputState::default();
+                    for idx in 0..4u32 {
+                        if get_state(idx, &mut st) == 0 {
+                            g = st.gamepad;
+                            if !logged_pad {
+                                logged_pad = true;
+                                on_log("геймпад: обнаружен XInput-контроллер (ROG Ally / Xbox)");
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // Also poll keyboard arrow keys (in case Steam Input maps D-Pad to arrows!)
+                let mut arrows: u8 = 0;
+                if key_down(VK_UP as i32) { arrows |= 1; }
+                if key_down(VK_DOWN as i32) { arrows |= 2; }
+                if key_down(VK_LEFT as i32) { arrows |= 4; }
+                if key_down(VK_RIGHT as i32) { arrows |= 8; }
+                let arrow_pressed = arrows & !prev_arrows;
+                prev_arrows = arrows;
+
                 let b = g.buttons;
                 let pressed = b & !prev_btns;
                 let released = prev_btns & !b;
                 prev_btns = b;
 
+                let go_up = (pressed & DPAD_UP) != 0 || (arrow_pressed & 1) != 0;
+                let go_down = (pressed & DPAD_DOWN) != 0 || (arrow_pressed & 2) != 0;
+                let go_left = (pressed & DPAD_LEFT) != 0 || (arrow_pressed & 4) != 0;
+                let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0;
+
                 let mut moved = false;
 
-                // 1. D-Pad Zone Snapping & Card-by-Card Stepping
-                if (pressed & DPAD_DOWN) != 0 {
-                    if zone < 3 {
-                        zone += 1;
-                    }
+                if go_down {
+                    if zone < 3 { zone += 1; }
                     ny = zone_y[zone];
-                    if zone == 3 {
-                        nx = nx.clamp(0.22, 0.78);
-                    }
+                    if zone == 3 { nx = nx.clamp(0.22, 0.90); }
                     moved = true;
                 }
-                if (pressed & DPAD_UP) != 0 {
-                    if zone > 0 {
-                        zone -= 1;
+                if go_up {
+                    if zone > 0 { zone -= 1; }
+                    ny = zone_y[zone];
+                    if zone == 0 { nx = TOP_MENU_X[top_idx]; }
+                    moved = true;
+                }
+                if go_left {
+                    if zone == 0 {
+                        top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
+                        nx = TOP_MENU_X[top_idx];
+                    } else {
+                        let step = if zone == 3 { 0.065 } else { 0.09 };
+                        nx = (nx - step).clamp(0.05, 0.95);
                     }
                     ny = zone_y[zone];
                     moved = true;
                 }
-                if (pressed & DPAD_LEFT) != 0 {
-                    let step = if zone == 3 { 0.065 } else if zone == 0 { 0.085 } else { 0.09 };
-                    nx = (nx - step).clamp(0.05, 0.95);
-                    ny = zone_y[zone];
-                    moved = true;
-                }
-                if (pressed & DPAD_RIGHT) != 0 {
-                    let step = if zone == 3 { 0.065 } else if zone == 0 { 0.085 } else { 0.09 };
-                    nx = (nx + step).clamp(0.05, 0.95);
+                if go_right {
+                    if zone == 0 {
+                        top_idx = (top_idx + 1) % TOP_MENU_X.len();
+                        nx = TOP_MENU_X[top_idx];
+                    } else {
+                        let step = if zone == 3 { 0.065 } else { 0.09 };
+                        nx = (nx + step).clamp(0.05, 0.95);
+                    }
                     ny = zone_y[zone];
                     moved = true;
                 }
 
-                // 2. Smooth Analog Stick Cursor (Left or Right stick)
+                // Smooth Analog Stick Cursor
                 let sx = stick_axis(g.thumb_lx) + stick_axis(g.thumb_rx);
                 let sy = -(stick_axis(g.thumb_ly) + stick_axis(g.thumb_ry));
                 if sx != 0.0 || sy != 0.0 {
                     nx = (nx + sx * 0.014).clamp(0.01, 0.99);
                     ny = (ny + sy * 0.022).clamp(0.01, 0.99);
-                    // Sync nearest zone to manual cursor
-                    zone = if ny < 0.16 { 0 } else if ny < 0.48 { 1 } else if ny < 0.78 { 2 } else { 3 };
+                    zone = if ny < 0.14 { 0 } else if ny < 0.48 { 1 } else if ny < 0.78 { 2 } else { 3 };
                     moved = true;
                 }
 
@@ -267,20 +305,22 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     move_client(hwnd, nx * w, ny * h);
                 }
 
-                // 3. Action Buttons (XYAB + Bumpers + View)
+                // Buttons: use direct PostMessageW to MTGA HWND with 0x100 flag so touch_win keeps cursor visible!
+                let lp = make_lparam((nx * w) as i32, (ny * h) as i32);
                 if (pressed & BTN_A) != 0 {
+                    crate::touch_win::set_cursor_hidden(false);
                     move_client(hwnd, nx * w, ny * h);
-                    send_mouse(MOUSEEVENTF_LEFTDOWN, 0);
+                    PostMessageW(hwnd, WM_LBUTTONDOWN, 0x0001 | 0x0100, lp);
                 }
                 if (released & BTN_A) != 0 {
-                    send_mouse(MOUSEEVENTF_LEFTUP, 0);
+                    PostMessageW(hwnd, WM_LBUTTONUP, 0, lp);
                 }
                 if (pressed & BTN_X) != 0 {
                     move_client(hwnd, nx * w, ny * h);
-                    send_mouse(MOUSEEVENTF_RIGHTDOWN, 0);
+                    PostMessageW(hwnd, WM_RBUTTONDOWN, 0x0002, lp);
                 }
                 if (released & BTN_X) != 0 {
-                    send_mouse(MOUSEEVENTF_RIGHTUP, 0);
+                    PostMessageW(hwnd, WM_RBUTTONUP, 0, lp);
                 }
                 if (pressed & BTN_Y) != 0 {
                     tap_key(VK_SPACE);
@@ -289,7 +329,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     tap_key(VK_ESCAPE);
                 }
                 if (pressed & BTN_LB) != 0 {
-                    tap_key(0x5A); // 'Z' = Undo
+                    tap_key(0x5A); // Z = Undo
                 }
                 if (pressed & BTN_RB) != 0 {
                     send_key(VK_SHIFT, false);
@@ -300,14 +340,13 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     on_toggle_orig();
                 }
 
-                // 4. Triggers (LT / RT) = Smooth Mouse Wheel Scroll (Collection / Deck Builder)
                 if wheel_cd > 0 {
                     wheel_cd -= 1;
                 } else if g.right_trigger > 80 {
-                    send_mouse(MOUSEEVENTF_WHEEL, 120);
+                    send_wheel(120);
                     wheel_cd = 6;
                 } else if g.left_trigger > 80 {
-                    send_mouse(MOUSEEVENTF_WHEEL, -120);
+                    send_wheel(-120);
                     wheel_cd = 6;
                 }
             }

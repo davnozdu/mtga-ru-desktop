@@ -16,9 +16,9 @@ use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
-    KillTimer, PostMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowCursor, GWLP_WNDPROC,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_TIMER,
+    KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowCursor,
+    GWLP_WNDPROC, IDC_ARROW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
 };
 
 const TIMER_LONG_PRESS: usize = 0x4D54_4701;
@@ -103,12 +103,25 @@ unsafe extern "system" fn touch_wndproc(
     match msg {
         WM_SETCURSOR => {
             if HIDE_CURSOR.load(Ordering::Relaxed) {
+                let mut g = 0;
+                while ShowCursor(0) >= 0 && g < 8 { g += 1; }
                 SetCursor(core::ptr::null_mut());
+                return 1;
+            } else {
+                let mut g = 0;
+                while ShowCursor(1) < 0 && g < 8 { g += 1; }
+                let arrow = LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
+                if !arrow.is_null() {
+                    SetCursor(arrow);
+                }
                 return 1;
             }
         }
         WM_LBUTTONDOWN => {
-            HIDE_CURSOR.store(true, Ordering::Release);
+            // Only hide cursor if this was a real touch/mouse click (wparam & 0x100 == 0)
+            if (wparam & 0x100) == 0 {
+                HIDE_CURSOR.store(true, Ordering::Release);
+            }
             let x = lo_i16(lparam);
             let y = hi_i16(lparam);
             TOUCH.down = true;

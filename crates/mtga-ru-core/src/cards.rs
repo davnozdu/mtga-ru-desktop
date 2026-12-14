@@ -17,15 +17,26 @@ use crate::rules;
 
 static MANA_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
 
-/// Converts `{o8}`, `{oT}`, `{oW/P}` into MTGA's TMP sprite tag `<sprite="SpriteSheet_ManaIcons" name="x8" color="#FFFFFF">`.
+/// Converts `{o8}`, `{oT}`, `{o1oB}`, `{o2oR}` into MTGA's TMP sprite tags:
+/// `<sprite="SpriteSheet_ManaIcons" name="x1" color="#FFFFFF"><sprite="SpriteSheet_ManaIcons" name="xB" color="#FFFFFF">`.
 pub fn mana_to_sprite(s: &str) -> String {
     if !s.contains("{o") {
         return s.to_string();
     }
-    let re = MANA_TOKEN_RE.get_or_init(|| Regex::new(r"\{o([A-Za-z0-9/]+)\}").unwrap());
+    let re = MANA_TOKEN_RE.get_or_init(|| Regex::new(r"\{o([A-Za-z0-9/o]+)\}").unwrap());
     re.replace_all(s, |caps: &regex::Captures| {
-        let code = caps[1].replace('/', "");
-        format!(r##"<sprite="SpriteSheet_ManaIcons" name="x{}" color="#FFFFFF">"##, code)
+        let mut out = String::new();
+        for part in caps[1].split('o') {
+            if part.is_empty() {
+                continue;
+            }
+            let code = part.replace('/', "");
+            out.push_str(&format!(
+                r##"<sprite="SpriteSheet_ManaIcons" name="x{}" color="#FFFFFF">"##,
+                code
+            ));
+        }
+        out
     })
     .into_owned()
 }
