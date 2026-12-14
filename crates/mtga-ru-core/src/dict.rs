@@ -372,11 +372,16 @@ impl Dict {
             return TranslateResult::Dict(val);
         }
 
+        let u8s = String::from_utf16_lossy(s);
+        if let Some(tl) = crate::typeline::translate_typeline(&u8s) {
+            if tl != u8s {
+                return TranslateResult::Dynamic(tl);
+            }
+        }
         if self.rx.is_empty() {
             return TranslateResult::None;
         }
 
-        let u8s = String::from_utf16_lossy(s);
         for item in &self.rx {
             if item.re.is_match(&u8s) {
                 let replaced = item.re.replace(&u8s, item.repl.as_str());

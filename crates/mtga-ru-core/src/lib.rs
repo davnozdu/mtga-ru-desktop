@@ -1,4 +1,5 @@
 pub mod dict;
+pub mod typeline;
 
 #[cfg(feature = "full")]
 pub mod compiler;
