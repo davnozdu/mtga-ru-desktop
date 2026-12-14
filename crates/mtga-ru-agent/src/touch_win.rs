@@ -232,17 +232,30 @@ pub unsafe fn install_touch_mode(
         }
     }
 
-    // 2. Subclass main Unity HWND for WM_SETCURSOR + long-press=RMB + un-hover on lift
-    let mut hwnd: HWND = core::ptr::null_mut();
-    EnumWindows(Some(find_unity_hwnd_cb), &mut hwnd as *mut HWND as LPARAM);
-    if !hwnd.is_null() {
-        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, touch_wndproc as usize as isize);
-        if prev != 0 {
-            ORIG_WNDPROC.store(prev, Ordering::Release);
-            PostMessageW(hwnd, WM_SETCURSOR, 0, 0);
-            parts.push("WndProc touch+longpress");
+    // 2. Subclass main Unity HWND for WM_SETCURSOR + long-press=RMB + un-hover on lift.
+    // Unity window may appear a few seconds after Mono init, so attach in a short background retry loop.
+    std::thread::spawn(|| {
+        for _ in 0..40 {
+            let mut hwnd: HWND = core::ptr::null_mut();
+            unsafe {
+                EnumWindows(Some(find_unity_hwnd_cb), &mut hwnd as *mut HWND as LPARAM);
+                if !hwnd.is_null() {
+                    let prev = SetWindowLongPtrW(
+                        hwnd,
+                        GWLP_WNDPROC,
+                        touch_wndproc as *const () as usize as isize,
+                    );
+                    if prev != 0 {
+                        ORIG_WNDPROC.store(prev, Ordering::Release);
+                        PostMessageW(hwnd, WM_SETCURSOR, 0, 0);
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-    }
+    });
+    parts.push("WndProc async-attach");
 
     if parts.is_empty() {
         "не удалось активировать".into()

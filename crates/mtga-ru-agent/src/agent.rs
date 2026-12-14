@@ -20,7 +20,9 @@ use mtga_ru_core::dict::{
     FLAG_TOUCH, MAX_LEN,
 };
 
-use crate::mono::{MonoApi, MonoClass, MonoMethod, MonoObject, MonoString, MONO_TYPE_STRING};
+use crate::mono::{
+    MonoApi, MonoClass, MonoMethod, MonoObject, MonoString, MONO_TYPE_BOOLEAN, MONO_TYPE_STRING,
+};
 
 const FIT_MIN_SCALE: f32 = 0.7;
 const MEMO_SIZE: usize = 16384;
@@ -197,8 +199,7 @@ struct MemoSlot {
 #[derive(Clone, Copy)]
 struct StrSlot {
     off: u32,
-    _handle: u32,
-    ptr: *mut MonoString,
+    handle: u32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -294,7 +295,11 @@ impl AgentState {
         for _ in 0..STR_CACHE_CAP {
             let slot = self.str_cache[idx];
             if slot.off == off {
-                return slot.ptr;
+                // Always resolve through GC handle so Mono heap compaction never invalidates pointer
+                let target = (self.mono.gchandle_get_target)(slot.handle) as *mut MonoString;
+                if !target.is_null() {
+                    return target;
+                }
             }
             if slot.off == EMPTY {
                 let slice = self.mapped.dict.pool_str(off);
@@ -304,7 +309,7 @@ impl AgentState {
                 }
                 if self.str_count < STR_CACHE_CAP / 2 {
                     let handle = (self.mono.gchandle_new)(s, 0);
-                    self.str_cache[idx] = StrSlot { off, _handle: handle, ptr: s };
+                    self.str_cache[idx] = StrSlot { off, handle };
                     self.str_count += 1;
                 }
                 return s;
@@ -906,6 +911,12 @@ fn run_agent() -> Result<(), String> {
                 let mut p_iter: *mut c_void = core::ptr::null_mut();
                 let p0 = (mono.signature_get_params)(sig, &mut p_iter);
                 if p0.is_null() || (mono.type_get_type)(p0) != MONO_TYPE_STRING { continue; }
+                if want_argc == 2 {
+                    let p1 = (mono.signature_get_params)(sig, &mut p_iter);
+                    if p1.is_null() || (mono.type_get_type)(p1) != MONO_TYPE_BOOLEAN {
+                        continue; // skip SetText(string, float) — float arg lives in XMM2!
+                    }
+                }
                 let code_ptr = (mono.compile_method)(m);
                 if code_ptr.is_null() { continue; }
                 let addr = code_ptr as usize;
@@ -979,7 +990,7 @@ fn run_agent() -> Result<(), String> {
         mapped,
         norm_buf: Vec::with_capacity(256),
         memo: vec![MemoSlot { hash: 0, len: u32::MAX, val: EMPTY }; MEMO_SIZE],
-        str_cache: vec![StrSlot { off: EMPTY, _handle: 0, ptr: core::ptr::null_mut() }; STR_CACHE_CAP],
+        str_cache: vec![StrSlot { off: EMPTY, handle: 0 }; STR_CACHE_CAP],
         str_count: 0,
         fit,
         font_fix,

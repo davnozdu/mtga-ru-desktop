@@ -15,6 +15,7 @@ pub type MonoType = c_void;
 pub type MonoObject = c_void;
 pub type MonoString = c_void;
 
+pub const MONO_TYPE_BOOLEAN: c_int = 0x02;
 pub const MONO_TYPE_STRING: c_int = 0x0e;
 
 type FnGetRootDomain = unsafe extern "C" fn() -> *mut MonoDomain;
