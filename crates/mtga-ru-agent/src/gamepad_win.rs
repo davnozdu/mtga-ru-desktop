@@ -251,7 +251,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 .and_then(|p| p.parent().map(|d| d.join("mtga_ru").join("gamepad.bin")))
                 .unwrap_or_else(|| PathBuf::from("mtga_ru\\gamepad.bin"));
             on_log(&format!(
-                "геймпад: активен (XInput={}, bridge=вкл, стрелки=вкл; крестовина = меню/рука/стол, A=клик, X=карта, Y=Space, B=Esc)",
+                "геймпад: активен (XInput={}, bridge=вкл, стрелки=вкл; крестовина/стик = навигация, A=клик, B=отмена, X=карта, Y=Space, Start=меню, View=РУ/EN)",
                 xinput_get_state.is_some()
             ));
 
@@ -447,7 +447,17 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 if (pressed & BTN_Y) != 0 {
                     tap_key(hwnd, VK_SPACE);
                 }
-                if (pressed & (BTN_B | BTN_START)) != 0 {
+                if (pressed & BTN_B) != 0 {
+                    // Console standard: B = Cancel / Deselect / Close zoom (RMB tap, does NOT open Options menu!)
+                    crate::touch_win::set_gamepad_input(true);
+                    send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
+                    std::thread::sleep(Duration::from_millis(20));
+                    send_mouse_flag(MOUSEEVENTF_RIGHTUP);
+                    std::thread::sleep(Duration::from_millis(10));
+                    crate::touch_win::set_gamepad_input(false);
+                }
+                if (pressed & BTN_START) != 0 {
+                    // Start (≡) = Pause / Options Menu (Esc)
                     tap_key(hwnd, VK_ESCAPE);
                 }
                 if (pressed & BTN_LB) != 0 {
