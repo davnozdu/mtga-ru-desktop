@@ -1,5 +1,7 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod agent;
+#[cfg(target_arch = "x86_64")]
+mod detour;
 #[cfg(any(windows, target_os = "macos"))]
 mod mono;
 #[cfg(all(windows, target_arch = "x86_64"))]

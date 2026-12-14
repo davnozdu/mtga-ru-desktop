@@ -11,8 +11,11 @@ crate-type = ["cdylib"]
 [dependencies]
 mtga-ru-core = { path = "../mtga-ru-core", default-features = false, features = ["agent"] }
 
-[target.'cfg(target_arch = "x86_64")'.dependencies]
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 retour = { version = "0.3", default-features = false }
+
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

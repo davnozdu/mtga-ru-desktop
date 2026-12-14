@@ -14,7 +14,6 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
-use retour::RawDetour;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -23,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
 };
 
+use crate::detour::Detour;
 use crate::mono::MonoApi;
 
 const TIMER_LONG_PRESS: usize = 0x4D54_4701;
@@ -193,7 +193,7 @@ unsafe extern "system" fn find_unity_hwnd_cb(hwnd: HWND, lparam: LPARAM) -> BOOL
 /// Installs Unity Cursor hooks + subclasses the MTGA window for iPad-like touch input.
 pub unsafe fn install_touch_mode(
     mono: &MonoApi,
-    detours: &mut Vec<RawDetour>,
+    detours: &mut Vec<Detour>,
     on_toggle_orig: fn(),
 ) -> String {
     TOUCH.on_toggle_orig = Some(on_toggle_orig);
@@ -206,7 +206,7 @@ pub unsafe fn install_touch_mode(
         if !m_vis.is_null() {
             let p = (mono.compile_method)(m_vis);
             if !p.is_null() {
-                if let Ok(d) = RawDetour::new(p as *const (), hook_cursor_set_visible as *const ()) {
+                if let Ok(d) = Detour::new(p as *const (), hook_cursor_set_visible as *const ()) {
                     if d.enable().is_ok() {
                         let orig: CursorVisibleFn = core::mem::transmute(d.trampoline());
                         CURSOR_VISIBLE_ORIG = Some(orig);
@@ -221,7 +221,7 @@ pub unsafe fn install_touch_mode(
         if !m_set.is_null() {
             let p = (mono.compile_method)(m_set);
             if !p.is_null() {
-                if let Ok(d) = RawDetour::new(p as *const (), hook_unity_set_cursor as *const ()) {
+                if let Ok(d) = Detour::new(p as *const (), hook_unity_set_cursor as *const ()) {
                     if d.enable().is_ok() {
                         SET_CURSOR_UNITY_ORIG = Some(core::mem::transmute(d.trampoline()));
                         detours.push(d);

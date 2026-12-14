@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "x86_64")]
-use retour::RawDetour;
+use crate::detour::Detour;
 
 use mtga_ru_core::dict::{
     fnv1a_u16, Dict, TranslateResult, EMPTY, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL,
@@ -259,7 +259,7 @@ struct AgentState {
     next_tick: Instant,
 
     #[cfg(target_arch = "x86_64")]
-    _detours: Vec<RawDetour>,
+    _detours: Vec<Detour>,
 }
 
 unsafe impl Send for AgentState {}
@@ -888,7 +888,7 @@ fn run_agent() -> Result<(), String> {
     let mut installed = Vec::<String>::new();
 
     #[cfg(target_arch = "x86_64")]
-    let mut detours = Vec::<RawDetour>::new();
+    let mut detours = Vec::<Detour>::new();
     #[cfg(target_arch = "x86_64")]
     unsafe {
         let mut hooked_addrs = Vec::<usize>::new();
@@ -911,7 +911,7 @@ fn run_agent() -> Result<(), String> {
                 let addr = code_ptr as usize;
                 if hooked_addrs.contains(&addr) || detours.len() >= MAX_HOOKS { continue; }
                 let idx = detours.len();
-                if let Ok(detour) = RawDetour::new(code_ptr as *const (), HOOK_FNS[idx] as *const ()) {
+                if let Ok(detour) = Detour::new(code_ptr as *const (), HOOK_FNS[idx] as *const ()) {
                     if detour.enable().is_ok() {
                         let orig_fn: SetTextFn = core::mem::transmute(detour.trampoline());
                         ORIG_FNS[idx] = Some(orig_fn);
@@ -941,7 +941,7 @@ fn run_agent() -> Result<(), String> {
                 }
             }
             if !tick_ptr.is_null() {
-                if let Ok(d) = RawDetour::new(tick_ptr as *const (), tick_hook as *const ()) {
+                if let Ok(d) = Detour::new(tick_ptr as *const (), tick_hook as *const ()) {
                     if d.enable().is_ok() {
                         TICK_ORIG = Some(core::mem::transmute(d.trampoline()));
                         detours.push(d);
