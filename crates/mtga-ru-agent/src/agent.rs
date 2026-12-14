@@ -976,7 +976,7 @@ fn run_agent() -> Result<(), String> {
             SHOW_ORIG.store(next, Ordering::Release);
             ORIG_DIRTY.store(true, Ordering::Release);
         }
-        let info = unsafe { crate::touch_win::install_touch_mode(&mono, &mut detours, flip_orig_from_touch) };
+        let info = unsafe { crate::touch_win::install_touch_mode(flip_orig_from_touch, log_line) };
         log_line(&format!("тач-режим (iPad): {}", info));
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
