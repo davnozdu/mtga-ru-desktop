@@ -309,12 +309,33 @@ pub fn export_for_translation(
     let mut out = Vec::new();
     let mut seen = HashSet::<String>::new();
 
+    const ARENA_A: &str = r#"<sprite="SpriteSheet_MiscIcons" name="arena_a">"#;
+    let strip_fmt = |s: &str| -> String {
+        s.replace("<nobr>", "")
+            .replace("</nobr>", "")
+            .replace("<i>", "")
+            .replace("</i>", "")
+            .replace("<b>", "")
+            .replace("</b>", "")
+    };
+
     let mut push = |id: String, kind: &str, en: String| {
         if rules::should_skip(&id, &en) {
             return;
         }
-        if opts.only_missing && existing.contains_key(&en) {
-            return;
+        if opts.only_missing {
+            if existing.contains_key(&en) {
+                return;
+            }
+            let plain = strip_fmt(&en);
+            if existing.contains_key(&plain) {
+                return;
+            }
+            if let Some(rest) = plain.strip_prefix(ARENA_A) {
+                if existing.contains_key(rest.trim()) {
+                    return;
+                }
+            }
         }
         if !seen.insert(en.clone()) {
             return;
