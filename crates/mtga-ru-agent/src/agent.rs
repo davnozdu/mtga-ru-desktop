@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use crate::detour::Detour;
 
 use mtga_ru_core::dict::{
-    fnv1a_u16, Dict, TranslateResult, EMPTY, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL,
-    FLAG_TOUCH, MAX_LEN,
+    fnv1a_u16, Dict, TranslateResult, EMPTY, FLAG_FIT, FLAG_FONT_FIX, FLAG_GAMEPAD, FLAG_MARQUEE,
+    FLAG_ORIGINAL, FLAG_TOUCH, MAX_LEN,
 };
 
 use crate::mono::{
@@ -892,6 +892,7 @@ fn run_agent() -> Result<(), String> {
     let mut marquee = (flags & FLAG_MARQUEE) != 0;
     let mut original = (flags & FLAG_ORIGINAL) != 0;
     let touch_mode = (flags & FLAG_TOUCH) != 0;
+    let gamepad_mode = (flags & FLAG_GAMEPAD) != 0;
 
     let mut fo = FitOffsets::default();
     if fit {
@@ -1035,17 +1036,22 @@ fn run_agent() -> Result<(), String> {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if touch_mode {
-        fn flip_orig_from_touch() {
+    {
+        fn flip_orig_from_input() {
             let next = !SHOW_ORIG.load(Ordering::Relaxed);
             SHOW_ORIG.store(next, Ordering::Release);
             ORIG_DIRTY.store(true, Ordering::Release);
         }
-        let info = unsafe { crate::touch_win::install_touch_mode(flip_orig_from_touch, log_line) };
-        log_line(&format!("тач-режим (iPad): {}", info));
+        if touch_mode {
+            let info = unsafe { crate::touch_win::install_touch_mode(flip_orig_from_input, log_line) };
+            log_line(&format!("тач-режим (iPad): {}", info));
+        }
+        if gamepad_mode {
+            crate::gamepad_win::spawn_gamepad(flip_orig_from_input, log_line);
+        }
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let _ = touch_mode;
+    let _ = (touch_mode, gamepad_mode);
 
     let pairs = mapped.dict.header().pairs;
     let rx_cnt = mapped.dict.regex_count();

@@ -43,6 +43,7 @@ interface StatusResponse {
   marquee: boolean;
   original: boolean;
   touch_mode: boolean;
+  gamepad_mode: boolean;
   show_orig: boolean;
   web_url: string;
   downloads: DownloadItem[];
@@ -79,7 +80,7 @@ const selectPack = callable<[slug: string], ActionResult>("select_pack");
 const rebuildPack = callable<[], ActionResult>("rebuild_pack");
 const syncDict = callable<[merge: boolean], ActionResult>("sync_dict");
 const setFlags = callable<
-  [fit: boolean, font_fix: boolean, marquee: boolean, original: boolean, touch_mode: boolean],
+  [fit: boolean, font_fix: boolean, marquee: boolean, original: boolean, touch_mode: boolean, gamepad_mode: boolean],
   ActionResult
 >("set_flags");
 const setShowOrig = callable<[enabled: boolean], ActionResult>("set_show_orig");
@@ -364,7 +365,16 @@ function Content() {
             description="Скрыть курсор мыши, долгий тап = просмотр карты, без залипаний, тройной тап в левом верхнем углу = РУ↔EN"
             checked={st.touch_mode}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, st.original, v))}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, st.original, v, st.gamepad_mode))}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Геймпад (крестовина + XYAB)"
+            description="Крестовина = рука/стол/меню, стик = курсор, A=клик, X=карта, Y=Space, B=Esc, LB=Z, RB=Pass, Back=РУ↔EN"
+            checked={st.gamepad_mode}
+            disabled={busy}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, st.original, st.touch_mode, v))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -372,7 +382,7 @@ function Content() {
             label="Фикс кириллицы (RU шрифт)"
             checked={st.font_fix}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, v, st.marquee, st.original, st.touch_mode))}
+            onChange={(v) => run(() => setFlags(st.fit, v, st.marquee, st.original, st.touch_mode, st.gamepad_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -380,7 +390,7 @@ function Content() {
             label="Автоподгонка шрифта"
             checked={st.fit}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(v, st.font_fix, st.marquee, st.original, st.touch_mode))}
+            onChange={(v) => run(() => setFlags(v, st.font_fix, st.marquee, st.original, st.touch_mode, st.gamepad_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -388,7 +398,7 @@ function Content() {
             label="Листать длинный текст"
             checked={st.marquee}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, v, st.original, st.touch_mode))}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, v, st.original, st.touch_mode, st.gamepad_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>
@@ -397,7 +407,7 @@ function Content() {
             description="Включает живое переключение перевода без перезапуска игры"
             checked={st.original}
             disabled={busy}
-            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, v, st.touch_mode))}
+            onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, v, st.touch_mode, st.gamepad_mode))}
           />
         </PanelSectionRow>
         <PanelSectionRow>

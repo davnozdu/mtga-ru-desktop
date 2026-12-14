@@ -125,7 +125,13 @@ class Plugin:
         return self._call("POST", "/api/sync/pull", {"merge": merge})
 
     async def set_flags(
-        self, fit: bool, font_fix: bool, marquee: bool, original: bool, touch_mode: bool
+        self,
+        fit: bool,
+        font_fix: bool,
+        marquee: bool,
+        original: bool,
+        touch_mode: bool,
+        gamepad_mode: bool = True,
     ) -> Dict[str, Any]:
         return self._call("POST", "/api/flags", {
             "fit": fit,
@@ -133,6 +139,7 @@ class Plugin:
             "marquee": marquee,
             "original": original,
             "touch_mode": touch_mode,
+            "gamepad_mode": gamepad_mode,
         })
 
     async def set_show_orig(self, enabled: bool) -> Dict[str, Any]:

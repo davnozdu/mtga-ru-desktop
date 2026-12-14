@@ -134,6 +134,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                     "marquee": store.config.marquee,
                     "original": store.config.original,
                     "touch_mode": store.config.touch_mode,
+                    "gamepad_mode": store.config.gamepad_mode,
                     "show_orig": store.config.show_orig,
                     "has_card_db": has_card_db,
                     "web_url": format!("http://{}:{}", lan_ip(), st.port),
@@ -326,6 +327,8 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 original: bool,
                 #[serde(default)]
                 touch_mode: bool,
+                #[serde(default)]
+                gamepad_mode: bool,
             }
             let Ok(b) = read_json::<Body>(req) else { return err_msg(400, "Некорректный запрос"); };
             let mut store = st.store.lock().unwrap();
@@ -334,6 +337,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             store.config.marquee = b.marquee;
             store.config.original = b.original;
             store.config.touch_mode = b.touch_mode;
+            store.config.gamepad_mode = b.gamepad_mode;
             let _ = store.save_config();
             let flags = store.config.flags();
             if let Some(d) = store.active_dict_bin() {

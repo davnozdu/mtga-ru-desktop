@@ -15,6 +15,7 @@ pub const FLAG_FONT_FIX: u32 = 2;
 pub const FLAG_MARQUEE: u32 = 4;
 pub const FLAG_ORIGINAL: u32 = 8;
 pub const FLAG_TOUCH: u32 = 16;
+pub const FLAG_GAMEPAD: u32 = 32;
 pub const DEFAULT_FLAGS: u32 = FLAG_FIT | FLAG_FONT_FIX | FLAG_ORIGINAL;
 
 #[repr(C)]

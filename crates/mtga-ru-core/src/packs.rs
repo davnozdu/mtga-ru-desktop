@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::{self, CompileStats};
-use crate::dict::{DEFAULT_FLAGS, FLAG_FIT, FLAG_FONT_FIX, FLAG_MARQUEE, FLAG_ORIGINAL, FLAG_TOUCH};
+use crate::dict::{
+    DEFAULT_FLAGS, FLAG_FIT, FLAG_FONT_FIX, FLAG_GAMEPAD, FLAG_MARQUEE, FLAG_ORIGINAL, FLAG_TOUCH,
+};
 use crate::llm::LlmConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,6 +34,8 @@ pub struct AppConfig {
     pub original: bool,
     #[serde(default)]
     pub touch_mode: bool,
+    #[serde(default)]
+    pub gamepad_mode: bool,
     pub show_orig: bool,
     #[serde(default = "default_sync_url")]
     pub dict_sync_url: String,
@@ -56,6 +60,7 @@ impl Default for AppConfig {
             marquee: false,
             original: true,
             touch_mode: cfg!(target_os = "linux"), // On SteamOS (Steam Deck / ROG Ally), touch mode enabled by default
+            gamepad_mode: cfg!(target_os = "linux"), // On SteamOS, native gamepad (D-Pad + XYAB) enabled by default
             show_orig: false,
             dict_sync_url: default_sync_url(),
             dict_sync_token: String::new(),
@@ -73,6 +78,7 @@ impl AppConfig {
         if self.marquee { f |= FLAG_MARQUEE; }
         if self.original { f |= FLAG_ORIGINAL; }
         if self.touch_mode { f |= FLAG_TOUCH; }
+        if self.gamepad_mode { f |= FLAG_GAMEPAD; }
         if f == 0 { DEFAULT_FLAGS } else { f }
     }
 }

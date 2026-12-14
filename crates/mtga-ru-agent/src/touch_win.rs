@@ -26,7 +26,24 @@ const LONG_PRESS_MS: u32 = 350;
 const MOVE_SLOP_PX: i32 = 16;
 
 static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static MTGA_HWND: AtomicIsize = AtomicIsize::new(0);
+static HIDE_CURSOR: AtomicBool = AtomicBool::new(true);
 static CURSOR_HIDDEN_ONCE: AtomicBool = AtomicBool::new(false);
+
+pub fn mtga_hwnd() -> HWND {
+    MTGA_HWND.load(Ordering::Acquire) as HWND
+}
+
+/// Switches cursor visibility dynamically: hidden on touch, visible when gamepad D-Pad/stick moves.
+pub fn set_cursor_hidden(hide: bool) {
+    HIDE_CURSOR.store(hide, Ordering::Release);
+    let hwnd = mtga_hwnd();
+    if !hwnd.is_null() {
+        unsafe {
+            PostMessageW(hwnd, WM_SETCURSOR, 0, 0);
+        }
+    }
+}
 
 struct TouchState {
     down: bool,
@@ -85,10 +102,13 @@ unsafe extern "system" fn touch_wndproc(
 
     match msg {
         WM_SETCURSOR => {
-            SetCursor(core::ptr::null_mut());
-            return 1;
+            if HIDE_CURSOR.load(Ordering::Relaxed) {
+                SetCursor(core::ptr::null_mut());
+                return 1;
+            }
         }
         WM_LBUTTONDOWN => {
+            HIDE_CURSOR.store(true, Ordering::Release);
             let x = lo_i16(lparam);
             let y = hi_i16(lparam);
             TOUCH.down = true;
@@ -180,6 +200,7 @@ pub unsafe fn install_touch_mode(on_toggle_orig: fn(), on_attached: fn(&str)) ->
             unsafe {
                 EnumWindows(Some(find_unity_hwnd_cb), &mut hwnd as *mut HWND as LPARAM);
                 if !hwnd.is_null() {
+                    MTGA_HWND.store(hwnd as isize, Ordering::Release);
                     let prev = SetWindowLongPtrW(
                         hwnd,
                         GWLP_WNDPROC,
