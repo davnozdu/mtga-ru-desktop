@@ -502,13 +502,38 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     tap_key(hwnd, VK_SPACE);
                 }
                 if (pressed & BTN_B) != 0 {
-                    // Console standard: B = Cancel / Deselect / Close zoom (RMB tap, does NOT open Options menu!)
-                    crate::touch_win::set_gamepad_input(true);
-                    send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
-                    std::thread::sleep(Duration::from_millis(20));
-                    send_mouse_flag(MOUSEEVENTF_RIGHTUP);
-                    std::thread::sleep(Duration::from_millis(10));
-                    crate::touch_win::set_gamepad_input(false);
+                    // Console standard: B = Smart Back (finds Close/Cancel/Back/Home UI button and clicks it;
+                    // falls back to RMB cancel/unzoom in match — NEVER opens Options menu!)
+                    let seq = crate::focus_ui::request_smart_back();
+                    let mut clicked_back = false;
+                    for _ in 0..7 {
+                        std::thread::sleep(Duration::from_millis(4));
+                        if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
+                            if let Some((bx, by)) = res {
+                                nx = bx;
+                                ny = by;
+                                crate::touch_win::set_cursor_hidden(false);
+                                crate::touch_win::set_gamepad_input(true);
+                                move_client(hwnd, nx * w, ny * h);
+                                std::thread::sleep(Duration::from_millis(10));
+                                send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                                std::thread::sleep(Duration::from_millis(18));
+                                send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                                std::thread::sleep(Duration::from_millis(10));
+                                crate::touch_win::set_gamepad_input(false);
+                                clicked_back = true;
+                            }
+                            break;
+                        }
+                    }
+                    if !clicked_back {
+                        crate::touch_win::set_gamepad_input(true);
+                        send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
+                        std::thread::sleep(Duration::from_millis(20));
+                        send_mouse_flag(MOUSEEVENTF_RIGHTUP);
+                        std::thread::sleep(Duration::from_millis(10));
+                        crate::touch_win::set_gamepad_input(false);
+                    }
                 }
                 if (pressed & BTN_START) != 0 {
                     // Start (≡) = Pause / Options Menu (Esc)

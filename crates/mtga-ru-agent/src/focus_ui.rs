@@ -22,6 +22,7 @@ pub const DIR_LEFT: u8 = 3;
 pub const DIR_RIGHT: u8 = 4;
 
 static NAV_DIR: AtomicU8 = AtomicU8::new(0);
+static BACK_REQ: AtomicBool = AtomicBool::new(false);
 static CUR_NX_BITS: AtomicU32 = AtomicU32::new(0);
 static CUR_NY_BITS: AtomicU32 = AtomicU32::new(0);
 
@@ -72,6 +73,7 @@ struct UiState {
     mono: &'static MonoApi,
     // Methods for scanning Selectables
     m_all_selectables: *mut MonoMethod,
+    m_obj_get_name: *mut MonoMethod,
     m_is_interactable: *mut MonoMethod,
     m_is_active_enabled: *mut MonoMethod,
     m_get_transform: *mut MonoMethod,
@@ -123,7 +125,17 @@ pub fn request_nav(dir: u8, cur_nx: f32, cur_ny: f32) -> u32 {
     seq
 }
 
-/// Poll result of `request_nav`. Returns `Some(Some((nx, ny)))` if a real UI button was found,
+/// Request smart "Back / Level Up" button lookup on Unity main thread. Returns previous seq.
+pub fn request_smart_back() -> u32 {
+    if !INSTALLED.load(Ordering::Acquire) {
+        return 0;
+    }
+    let seq = RES_SEQ.load(Ordering::Acquire);
+    BACK_REQ.store(true, Ordering::Release);
+    seq
+}
+
+/// Poll result of `request_nav` or `request_smart_back`.
 /// `Some(None)` if scan completed with no UI button in that direction, or `None` if still pending.
 pub fn poll_nav_result(prev_seq: u32) -> Option<Option<(f32, f32)>> {
     if RES_SEQ.load(Ordering::Acquire) == prev_seq {
@@ -312,6 +324,7 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
     let st = UiState {
         mono,
         m_all_selectables,
+        m_obj_get_name: find_method(mono, cls_obj, b"get_name\0", 0),
         m_is_interactable: find_method(mono, cls_sel, b"IsInteractable\0", 0),
         m_is_active_enabled: find_method(mono, cls_beh, b"get_isActiveAndEnabled\0", 0),
         m_get_transform: find_method(mono, cls_comp, b"get_transform\0", 0),
@@ -382,9 +395,10 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     orig(this);
 
     let dir = NAV_DIR.swap(0, Ordering::AcqRel);
+    let back = BACK_REQ.swap(false, Ordering::AcqRel);
     let hide = HIDE_REQ.swap(false, Ordering::AcqRel);
     let fb = FALLBACK_DIRTY.swap(false, Ordering::AcqRel);
-    if dir == 0 && !hide && !fb {
+    if dir == 0 && !back && !hide && !fb {
         return;
     }
 
@@ -395,7 +409,18 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
         return;
     }
 
-    if dir != 0 {
+    if back {
+        if let Some((nx, ny, ux0, uy0, uw, uh)) = st.find_back_button() {
+            RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
+            RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
+            RES_FOUND.store(true, Ordering::Release);
+            RES_SEQ.fetch_add(1, Ordering::Release);
+            st.draw_frame(ux0, uy0, uw, uh);
+        } else {
+            RES_FOUND.store(false, Ordering::Release);
+            RES_SEQ.fetch_add(1, Ordering::Release);
+        }
+    } else if dir != 0 {
         let cur_nx = f32::from_bits(CUR_NX_BITS.load(Ordering::Relaxed));
         let cur_ny = f32::from_bits(CUR_NY_BITS.load(Ordering::Relaxed));
         if let Some((nx, ny, ux0, uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
@@ -734,6 +759,110 @@ impl UiState {
                 best_score = score;
                 best = Some((cx_n, cy_n, ux0, uy0, uw, uh));
             }
+        }
+
+        best
+    }
+
+    /// Finds the best "Back / Close / Cancel / Home" button currently active on screen.
+    /// Priority: Close/Cancel/Dismiss (3) > Back/Return (2) > Top-Left Home tab (1).
+    unsafe fn find_back_button(&mut self) -> Option<(f32, f32, f32, f32, f32, f32)> {
+        let (sw, sh) = self.screen_size();
+        if sw < 64.0 || sh < 64.0 {
+            return None;
+        }
+        let corners_arr = self.ensure_corners_array();
+        if corners_arr.is_null() {
+            return None;
+        }
+        let arr = self.mono.invoke_no_args(self.m_all_selectables, core::ptr::null_mut());
+        if arr.is_null() {
+            return None;
+        }
+        let (Some(arr_len), Some(arr_addr)) = (self.mono.array_length, self.mono.array_addr_with_size) else {
+            return None;
+        };
+        let len = arr_len(arr).min(256);
+        let main_cam = self.mono.invoke_no_args(self.m_camera_main, core::ptr::null_mut());
+
+        let mut best_prio: u8 = 0;
+        let mut best: Option<(f32, f32, f32, f32, f32, f32)> = None;
+
+        for i in 0..len {
+            let slot = arr_addr(arr, core::mem::size_of::<*mut MonoObject>() as i32, i) as *const *mut MonoObject;
+            if slot.is_null() { continue; }
+            let sel = *slot;
+            if sel.is_null() { continue; }
+            if !unbox_bool(self.mono, self.mono.invoke_no_args(self.m_is_active_enabled, sel)) { continue; }
+            if !unbox_bool(self.mono, self.mono.invoke_no_args(self.m_is_interactable, sel)) { continue; }
+
+            let name_obj = self.mono.invoke_no_args(self.m_obj_get_name, sel);
+            let name = if !name_obj.is_null() {
+                String::from_utf16_lossy(self.mono.str_slice(name_obj)).to_lowercase()
+            } else {
+                String::new()
+            };
+
+            let prio: u8 = if name.contains("close") || name.contains("cancel") || name.contains("dismiss") {
+                3
+            } else if name.contains("back") || name.contains("return") {
+                2
+            } else if name.contains("home") {
+                1
+            } else {
+                0
+            };
+            if prio <= best_prio {
+                continue;
+            }
+
+            let tr = self.mono.invoke_no_args(self.m_get_transform, sel);
+            if tr.is_null() { continue; }
+            let mut c_args = [corners_arr as *mut c_void];
+            invoke_args(self.mono, self.m_get_world_corners, tr, &mut c_args);
+            let p0 = *(arr_addr(corners_arr, core::mem::size_of::<Vec3>() as i32, 0) as *const Vec3);
+            let p2 = *(arr_addr(corners_arr, core::mem::size_of::<Vec3>() as i32, 2) as *const Vec3);
+
+            let mut render_mode = 0i32;
+            let mut cam = main_cam;
+            let graphic = self.mono.invoke_no_args(self.m_get_target_graphic, sel);
+            if !graphic.is_null() {
+                let canvas = self.mono.invoke_no_args(self.m_get_canvas, graphic);
+                if !canvas.is_null() {
+                    render_mode = unbox_i32(self.mono, self.mono.invoke_no_args(self.m_canvas_render_mode, canvas));
+                    if render_mode != 0 {
+                        let wcam = self.mono.invoke_no_args(self.m_canvas_world_cam, canvas);
+                        if !wcam.is_null() { cam = wcam; }
+                    }
+                }
+            }
+            let (s0, s2) = if render_mode == 0 {
+                (Vec2 { x: p0.x, y: p0.y }, Vec2 { x: p2.x, y: p2.y })
+            } else {
+                let mut v0 = p0;
+                let mut v2 = p2;
+                let mut a0 = [cam as *mut c_void, &mut v0 as *mut Vec3 as *mut c_void];
+                let mut a2 = [cam as *mut c_void, &mut v2 as *mut Vec3 as *mut c_void];
+                let r0 = invoke_args(self.mono, self.m_world_to_screen, core::ptr::null_mut(), &mut a0);
+                let r2 = invoke_args(self.mono, self.m_world_to_screen, core::ptr::null_mut(), &mut a2);
+                match (unbox_vec2(self.mono, r0), unbox_vec2(self.mono, r2)) {
+                    (Some(a), Some(b)) => (a, b),
+                    _ => continue,
+                }
+            };
+            let ux0 = s0.x.min(s2.x);
+            let ux1 = s0.x.max(s2.x);
+            let uy0 = s0.y.min(s2.y);
+            let uy1 = s0.y.max(s2.y);
+            let uw = ux1 - ux0;
+            let uh = uy1 - uy0;
+            if uw < 14.0 || uh < 14.0 || ux1 < 0.0 || ux0 > sw || uy1 < 0.0 || uy0 > sh {
+                continue;
+            }
+            let cx_n = ((ux0 + ux1) * 0.5 / sw).clamp(0.01, 0.99);
+            let cy_n = (1.0 - ((uy0 + uy1) * 0.5 / sh)).clamp(0.01, 0.99);
+            best_prio = prio;
+            best = Some((cx_n, cy_n, ux0, uy0, uw, uh));
         }
 
         best
