@@ -342,58 +342,111 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0
                     || (repeat_fire && ((b & DPAD_RIGHT) != 0 || (arrows & 8) != 0));
 
+                let nav_dir: u8 = if go_up {
+                    crate::focus_ui::DIR_UP
+                } else if go_down {
+                    crate::focus_ui::DIR_DOWN
+                } else if go_left {
+                    crate::focus_ui::DIR_LEFT
+                } else if go_right {
+                    crate::focus_ui::DIR_RIGHT
+                } else {
+                    0
+                };
+
                 let mut moved = false;
+                let mut used_real_ui = false;
 
-                if go_down {
-                    if zone + 1 < zone_y.len() {
-                        zone += 1;
+                if nav_dir != 0 {
+                    // 1. Try real Unity UI Selectable snapping (draws exact golden frame around real button!)
+                    let seq = crate::focus_ui::request_nav(nav_dir, nx, ny);
+                    for _ in 0..7 {
+                        std::thread::sleep(Duration::from_millis(4));
+                        if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
+                            if let Some((rx, ry)) = res {
+                                nx = rx;
+                                ny = ry;
+                                // Keep nearest row synced for seamless fallback
+                                let mut best_z = 0;
+                                let mut best_d = f32::MAX;
+                                for (zi, &zy) in zone_y.iter().enumerate() {
+                                    let d = (ny - zy).abs();
+                                    if d < best_d {
+                                        best_d = d;
+                                        best_z = zi;
+                                    }
+                                }
+                                zone = best_z;
+                                used_real_ui = true;
+                                moved = true;
+                            }
+                            break;
+                        }
                     }
-                    ny = zone_y[zone];
-                    if zone == 7 {
-                        nx = nx.clamp(0.18, 0.90);
-                    }
-                    moved = true;
-                }
-                if go_up {
-                    if zone > 0 {
-                        zone -= 1;
-                    }
-                    ny = zone_y[zone];
-                    if zone == 0 {
-                        nx = TOP_MENU_X[top_idx];
-                    }
-                    moved = true;
-                }
-                if go_left {
-                    if zone == 0 {
-                        top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
-                        nx = TOP_MENU_X[top_idx];
-                    } else {
-                        let step = if zone == 7 { 0.06 } else { 0.08 };
-                        nx = (nx - step).clamp(0.04, 0.96);
-                    }
-                    ny = zone_y[zone];
-                    moved = true;
-                }
-                if go_right {
-                    if zone == 0 {
-                        top_idx = (top_idx + 1) % TOP_MENU_X.len();
-                        nx = TOP_MENU_X[top_idx];
-                    } else {
-                        let step = if zone == 7 { 0.06 } else { 0.08 };
-                        nx = (nx + step).clamp(0.04, 0.96);
-                    }
-                    ny = zone_y[zone];
-                    moved = true;
                 }
 
-                // Left Stick = Smooth fine cursor (updates nearest row so D-Pad continues seamlessly)
+                // 2. Fallback to 8-row grid when no Unity UI Selectable exists in that direction (3D board / hand)
+                if nav_dir != 0 && !used_real_ui {
+                    if go_down {
+                        if zone + 1 < zone_y.len() {
+                            zone += 1;
+                        }
+                        ny = zone_y[zone];
+                        if zone == 7 {
+                            nx = nx.clamp(0.18, 0.90);
+                        }
+                        moved = true;
+                    }
+                    if go_up {
+                        if zone > 0 {
+                            zone -= 1;
+                        }
+                        ny = zone_y[zone];
+                        if zone == 0 {
+                            nx = TOP_MENU_X[top_idx];
+                        }
+                        moved = true;
+                    }
+                    if go_left {
+                        if zone == 0 {
+                            top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
+                            nx = TOP_MENU_X[top_idx];
+                        } else {
+                            let step = if zone == 7 { 0.06 } else { 0.08 };
+                            nx = (nx - step).clamp(0.04, 0.96);
+                        }
+                        ny = zone_y[zone];
+                        moved = true;
+                    }
+                    if go_right {
+                        if zone == 0 {
+                            top_idx = (top_idx + 1) % TOP_MENU_X.len();
+                            nx = TOP_MENU_X[top_idx];
+                        } else {
+                            let step = if zone == 7 { 0.06 } else { 0.08 };
+                            nx = (nx + step).clamp(0.04, 0.96);
+                        }
+                        ny = zone_y[zone];
+                        moved = true;
+                    }
+                    if moved {
+                        let (bw, bh) = if zone == 0 {
+                            (0.075, 0.065)
+                        } else if zone == 7 {
+                            (0.068, 0.14)
+                        } else {
+                            (0.075, 0.10)
+                        };
+                        crate::focus_ui::set_fallback_box(nx, ny, bw, bh);
+                    }
+                }
+
+                // Left Stick = Smooth fine cursor (updates nearest row + golden focus box)
                 let sx = stick_axis(g.thumb_lx);
                 let sy = -stick_axis(g.thumb_ly);
                 if sx != 0.0 || sy != 0.0 {
                     nx = (nx + sx * 0.014).clamp(0.01, 0.99);
                     ny = (ny + sy * 0.020).clamp(0.01, 0.99);
-                    // Snap nearest zone index to current Y
                     let mut best_z = 0;
                     let mut best_d = f32::MAX;
                     for (zi, &zy) in zone_y.iter().enumerate() {
@@ -404,6 +457,7 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                         }
                     }
                     zone = best_z;
+                    crate::focus_ui::set_fallback_box(nx, ny, 0.042, 0.065);
                     moved = true;
                 }
 

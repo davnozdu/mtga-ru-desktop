@@ -1047,6 +1047,10 @@ fn run_agent() -> Result<(), String> {
             log_line(&format!("тач-режим (iPad): {}", info));
         }
         if gamepad_mode {
+            let mono_static: &'static MonoApi = Box::leak(Box::new(mono));
+            unsafe {
+                crate::focus_ui::install(mono_static, log_line);
+            }
             crate::gamepad_win::spawn_gamepad(flip_orig_from_input, log_line);
         }
     }

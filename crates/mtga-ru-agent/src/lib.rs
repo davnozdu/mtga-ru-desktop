@@ -7,6 +7,8 @@ mod mono;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod proxy_win;
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod focus_ui;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod gamepad_win;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod touch_win;

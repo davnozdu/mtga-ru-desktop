@@ -128,6 +128,7 @@ unsafe extern "system" fn touch_wndproc(
             let from_pad = GAMEPAD_INPUT.load(Ordering::Acquire) || (wparam & 0x100) != 0;
             if !from_pad {
                 HIDE_CURSOR.store(true, Ordering::Release);
+                crate::focus_ui::hide_frame();
             }
             let x = lo_i16(lparam);
             let y = hi_i16(lparam);

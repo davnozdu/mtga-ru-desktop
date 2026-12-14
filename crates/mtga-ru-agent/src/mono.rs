@@ -55,7 +55,15 @@ type FnGcHandleNew = unsafe extern "C" fn(*mut MonoObject, i32) -> usize;
 type FnGcHandleNewWeakref = unsafe extern "C" fn(*mut MonoObject, i32) -> usize;
 type FnGcHandleGetTarget = unsafe extern "C" fn(usize) -> *mut MonoObject;
 type FnGcHandleFree = unsafe extern "C" fn(usize);
+type FnObjectNew = unsafe extern "C" fn(*mut MonoDomain, *mut MonoClass) -> *mut MonoObject;
+type FnObjectUnbox = unsafe extern "C" fn(*mut MonoObject) -> *mut c_void;
+type FnArrayNew = unsafe extern "C" fn(*mut MonoDomain, *mut MonoClass, usize) -> *mut MonoObject;
+type FnArrayLength = unsafe extern "C" fn(*mut MonoObject) -> usize;
+type FnArrayAddrWithSize = unsafe extern "C" fn(*mut MonoObject, c_int, usize) -> *mut c_void;
+type FnClassGetType = unsafe extern "C" fn(*mut MonoClass) -> *mut MonoType;
+type FnTypeGetObject = unsafe extern "C" fn(*mut MonoDomain, *mut MonoType) -> *mut MonoObject;
 
+#[derive(Clone, Copy)]
 pub struct MonoApi {
     pub get_root_domain: FnGetRootDomain,
     pub domain_get: FnDomainGet,
@@ -82,6 +90,13 @@ pub struct MonoApi {
     pub gchandle_new_weakref: Option<FnGcHandleNewWeakref>,
     pub gchandle_get_target: FnGcHandleGetTarget,
     pub gchandle_free: FnGcHandleFree,
+    pub object_new: Option<FnObjectNew>,
+    pub object_unbox: Option<FnObjectUnbox>,
+    pub array_new: Option<FnArrayNew>,
+    pub array_length: Option<FnArrayLength>,
+    pub array_addr_with_size: Option<FnArrayAddrWithSize>,
+    pub class_get_type: Option<FnClassGetType>,
+    pub type_get_object: Option<FnTypeGetObject>,
 }
 
 #[cfg(windows)]
@@ -163,6 +178,13 @@ impl MonoApi {
                 .or_else(|| get_sym(h, b"mono_gchandle_get_target\0"))?,
             gchandle_free: get_sym(h, b"mono_gchandle_free_v2\0")
                 .or_else(|| get_sym(h, b"mono_gchandle_free\0"))?,
+            object_new: get_sym(h, b"mono_object_new\0"),
+            object_unbox: get_sym(h, b"mono_object_unbox\0"),
+            array_new: get_sym(h, b"mono_array_new\0"),
+            array_length: get_sym(h, b"mono_array_length\0"),
+            array_addr_with_size: get_sym(h, b"mono_array_addr_with_size\0"),
+            class_get_type: get_sym(h, b"mono_class_get_type\0"),
+            type_get_object: get_sym(h, b"mono_type_get_object\0"),
         })
     }
 
