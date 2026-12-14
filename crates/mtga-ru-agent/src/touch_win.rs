@@ -42,7 +42,7 @@ unsafe fn get_gold_focus_cursor() -> HCURSOR {
     if cached != 0 {
         return cached as HCURSOR;
     }
-    const SZ: i32 = 48;
+    const SZ: i32 = 64;
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -84,9 +84,9 @@ unsafe fn get_gold_focus_cursor() -> HCURSOR {
         }
     };
 
-    // Draw 4 bold corner focus brackets (length 14px, thickness 4px) + dark 1px outline
-    let arm = 14;
-    let thick = 4;
+    // Draw 4 bold corner focus brackets (length 20px, thickness 5px) + dark 2px outline
+    let arm = 20;
+    let thick = 5;
     for y in 0..SZ {
         for x in 0..SZ {
             let near_left = x < thick;
@@ -124,7 +124,9 @@ unsafe fn get_gold_focus_cursor() -> HCURSOR {
         }
     }
 
-    let hbm_mask = CreateBitmap(SZ, SZ, 1, 1, core::ptr::null());
+    // Non-null zeroed 1bpp AND-mask required by Wine/Gamescope so 32-bit alpha channel is rendered!
+    let mask_bytes = [0u8; ((SZ * SZ) / 8) as usize];
+    let hbm_mask = CreateBitmap(SZ, SZ, 1, 1, mask_bytes.as_ptr() as *const core::ffi::c_void);
     let ii = ICONINFO {
         fIcon: 0, // cursor
         xHotspot: (SZ / 2) as u32,
