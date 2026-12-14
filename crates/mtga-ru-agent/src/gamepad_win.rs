@@ -30,14 +30,14 @@ use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    SetCursorPos, WM_MOUSEMOVE,
+    SetCursorPos, WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE,
 };
 
 #[repr(C)]
@@ -65,6 +65,7 @@ const DPAD_UP: u16 = 0x0001;
 const DPAD_DOWN: u16 = 0x0002;
 const DPAD_LEFT: u16 = 0x0004;
 const DPAD_RIGHT: u16 = 0x0008;
+const BTN_START: u16 = 0x0010;
 const BTN_BACK: u16 = 0x0020;
 const BTN_LB: u16 = 0x0100;
 const BTN_RB: u16 = 0x0200;
@@ -154,13 +155,14 @@ unsafe fn send_wheel(delta: i32) {
     SendInput(1, &inp, core::mem::size_of::<INPUT>() as i32);
 }
 
-unsafe fn send_key(vk: u16, up: bool) {
+unsafe fn send_key(hwnd: HWND, vk: u16, up: bool) {
+    let scan = MapVirtualKeyW(vk as u32, 0) as u16;
     let inp = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                wScan: scan,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
                 dwExtraInfo: 0,
@@ -168,12 +170,19 @@ unsafe fn send_key(vk: u16, up: bool) {
         },
     };
     SendInput(1, &inp, core::mem::size_of::<INPUT>() as i32);
+    // Also post directly to Unity HWND with proper scan code bits in LPARAM (reliable in Wine/Proton)
+    let lp: LPARAM = if up {
+        ((1usize) | ((scan as usize) << 16) | (1usize << 30) | (1usize << 31)) as LPARAM
+    } else {
+        ((1usize) | ((scan as usize) << 16)) as LPARAM
+    };
+    PostMessageW(hwnd, if up { WM_KEYUP } else { WM_KEYDOWN }, vk as usize, lp);
 }
 
-unsafe fn tap_key(vk: u16) {
-    send_key(vk, false);
-    std::thread::sleep(Duration::from_millis(12));
-    send_key(vk, true);
+unsafe fn tap_key(hwnd: HWND, vk: u16) {
+    send_key(hwnd, vk, false);
+    std::thread::sleep(Duration::from_millis(24));
+    send_key(hwnd, vk, true);
 }
 
 /// Moves both Win32 screen cursor AND posts WM_MOUSEMOVE directly to Unity HWND so hover highlights work under Gamescope!
@@ -393,37 +402,41 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     crate::touch_win::set_cursor_hidden(false);
                     crate::touch_win::set_gamepad_input(true);
                     move_client(hwnd, nx * w, ny * h);
+                    std::thread::sleep(Duration::from_millis(8));
                     send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
                 }
                 if (released & BTN_A) != 0 {
                     send_mouse_flag(MOUSEEVENTF_LEFTUP);
-                    std::thread::sleep(Duration::from_millis(8));
+                    std::thread::sleep(Duration::from_millis(10));
                     crate::touch_win::set_gamepad_input(false);
                 }
                 if (pressed & BTN_X) != 0 {
                     crate::touch_win::set_cursor_hidden(false);
                     crate::touch_win::set_gamepad_input(true);
                     move_client(hwnd, nx * w, ny * h);
+                    std::thread::sleep(Duration::from_millis(8));
                     send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
                 }
                 if (released & BTN_X) != 0 {
                     send_mouse_flag(MOUSEEVENTF_RIGHTUP);
-                    std::thread::sleep(Duration::from_millis(8));
+                    std::thread::sleep(Duration::from_millis(10));
                     crate::touch_win::set_gamepad_input(false);
                 }
                 if (pressed & BTN_Y) != 0 {
-                    tap_key(VK_SPACE);
+                    tap_key(hwnd, VK_SPACE);
                 }
-                if (pressed & BTN_B) != 0 {
-                    tap_key(VK_ESCAPE);
+                if (pressed & (BTN_B | BTN_START)) != 0 {
+                    tap_key(hwnd, VK_ESCAPE);
                 }
                 if (pressed & BTN_LB) != 0 {
-                    tap_key(0x5A); // Z = Undo
+                    tap_key(hwnd, 0x5A); // Z = Undo
                 }
                 if (pressed & BTN_RB) != 0 {
-                    send_key(VK_SHIFT, false);
-                    tap_key(VK_RETURN);
-                    send_key(VK_SHIFT, true);
+                    send_key(hwnd, VK_SHIFT, false);
+                    std::thread::sleep(Duration::from_millis(10));
+                    tap_key(hwnd, VK_RETURN);
+                    std::thread::sleep(Duration::from_millis(10));
+                    send_key(hwnd, VK_SHIFT, true);
                 }
                 if (pressed & BTN_BACK) != 0 {
                     on_toggle_orig();

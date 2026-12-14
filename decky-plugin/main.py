@@ -67,6 +67,7 @@ class Plugin:
                 4: 0x0100,  # LB
                 5: 0x0200,  # RB
                 6: 0x0020,  # Back / View
+                7: 0x0010,  # Start / Menu
             }
             seq = 0
             while not self._js_stop.is_set():
