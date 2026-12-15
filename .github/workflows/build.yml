@@ -1,4 +1,4 @@
-name: Build & Release (SteamOS + macOS + Windows)
+name: Build & Release (SteamOS + macOS + Windows + Linux)
 
 on:
   push:
@@ -73,6 +73,15 @@ jobs:
         with:
           name: release-steamos
           path: dist/mtga-ru-steamos-decky.zip
+      - name: Build portable Linux (static musl) mtga-ru-linux-x64.tar.gz
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          ./scripts/package_linux.sh decky-plugin/bin/winhttp.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/mtga-ru-linux-x64.tar.gz
 
   build-macos:
     runs-on: macos-latest
@@ -102,6 +111,7 @@ jobs:
           cp artifacts/release-steamos/mtga-ru-steamos-decky.zip out/
           cp artifacts/release-macos/mtga-ru-macos.zip out/
           cp artifacts/release-windows/mtga-ru-windows-x64.zip out/
+          cp artifacts/release-linux/mtga-ru-linux-x64.tar.gz out/
           TAG="${GITHUB_REF_NAME#v}"
           if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
             TAG="1.0.0"
@@ -110,10 +120,11 @@ jobs:
           SHA_STEAM=$(sha256sum out/mtga-ru-steamos-decky.zip | awk '{print $1}')
           SHA_MAC=$(sha256sum out/mtga-ru-macos.zip | awk '{print $1}')
           SHA_WIN=$(sha256sum out/mtga-ru-windows-x64.zip | awk '{print $1}')
+          SHA_LINUX=$(sha256sum out/mtga-ru-linux-x64.tar.gz | awk '{print $1}')
           cat > out/version.json <<JSON
           {
             "version": "${TAG}",
-            "notes": "MTGA RU Native (Rust) — SteamOS + macOS + Windows",
+            "notes": "MTGA RU Native (Rust) — SteamOS + macOS + Windows + Linux",
             "steamos": {
               "filename": "mtga-ru-steamos-decky.zip",
               "sha256": "${SHA_STEAM}",
@@ -128,6 +139,11 @@ jobs:
               "filename": "mtga-ru-windows-x64.zip",
               "sha256": "${SHA_WIN}",
               "url": "https://github.com/${REPO}/releases/latest/download/mtga-ru-windows-x64.zip"
+            },
+            "linux": {
+              "filename": "mtga-ru-linux-x64.tar.gz",
+              "sha256": "${SHA_LINUX}",
+              "url": "https://github.com/${REPO}/releases/latest/download/mtga-ru-linux-x64.tar.gz"
             }
           }
           JSON

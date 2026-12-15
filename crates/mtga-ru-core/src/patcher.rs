@@ -51,6 +51,14 @@ pub fn default_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DECKY_PLUGIN_SETTINGS_DIR") {
         return PathBuf::from(d);
     }
+    // Портативный режим: папка `data` рядом с программой (её кладёт портативный архив;
+    // на Windows/Linux её можно создать и вручную — тогда всё хранится рядом с mtga-ru).
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        let d = dir.join("data");
+        if d.is_dir() {
+            return d;
+        }
+    }
     let home = home_dir();
     if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support").join("MTGA-RU")

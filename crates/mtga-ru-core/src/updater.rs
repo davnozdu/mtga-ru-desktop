@@ -23,6 +23,8 @@ pub struct VersionManifest {
     pub steamos: Option<AssetInfo>,
     pub macos: Option<AssetInfo>,
     pub windows: Option<AssetInfo>,
+    #[serde(default)]
+    pub linux: Option<AssetInfo>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -67,8 +69,11 @@ pub fn check_for_updates() -> Result<UpdateCheck, String> {
         manifest.macos.as_ref()
     } else if cfg!(target_os = "windows") {
         manifest.windows.as_ref()
-    } else {
+    } else if std::env::var_os("DECKY_PLUGIN_SETTINGS_DIR").is_some() {
         manifest.steamos.as_ref()
+    } else {
+        // портативная Linux-версия; в старых version.json её нет — тогда пакет SteamOS
+        manifest.linux.as_ref().or(manifest.steamos.as_ref())
     };
 
     let available = parse_ver(&manifest.version) > parse_ver(APP_VERSION);

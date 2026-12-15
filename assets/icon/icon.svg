@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0" stop-color="#3b2a6e"/>
+      <stop offset="0.55" stop-color="#1c1438"/>
+      <stop offset="1" stop-color="#0a0816"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffcf6b" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffcf6b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff0b8"/>
+      <stop offset="0.35" stop-color="#e8b84a"/>
+      <stop offset="0.7" stop-color="#b9822a"/>
+      <stop offset="1" stop-color="#f6d77c"/>
+    </linearGradient>
+    <linearGradient id="parch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf1d8"/>
+      <stop offset="1" stop-color="#e2cb98"/>
+    </linearGradient>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2e4f9a"/>
+      <stop offset="1" stop-color="#14224d"/>
+    </linearGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c62e2e"/>
+      <stop offset="1" stop-color="#7a1218"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+    <circle cx="512" cy="470" r="380" fill="url(#glow)"/>
+    <!-- звёздная пыль -->
+    <g fill="#fff" opacity="0.55">
+      <circle cx="210" cy="230" r="4"/><circle cx="820" cy="260" r="3"/><circle cx="760" cy="820" r="4"/>
+      <circle cx="250" cy="760" r="3"/><circle cx="880" cy="560" r="3"/><circle cx="160" cy="520" r="2.5"/>
+    </g>
+  </g>
+
+  <!-- задняя карта -->
+  <g transform="rotate(14 600 540)" filter="url(#shadow)">
+    <rect x="430" y="250" width="340" height="476" rx="30" fill="url(#gold)"/>
+    <rect x="446" y="266" width="308" height="444" rx="20" fill="url(#back)"/>
+    <rect x="466" y="286" width="268" height="404" rx="14" fill="none" stroke="#e8b84a" stroke-width="5" opacity="0.7"/>
+    <path d="M600,360 L690,488 L600,616 L510,488 Z" fill="none" stroke="url(#gold)" stroke-width="12"/>
+    <path d="M600,412 L653,488 L600,564 L547,488 Z" fill="url(#gold)"/>
+    <circle cx="600" cy="488" r="14" fill="#14224d"/>
+  </g>
+
+  <!-- передняя карта -->
+  <g transform="rotate(-9 430 560)" filter="url(#shadow)">
+    <rect x="250" y="300" width="360" height="504" rx="32" fill="url(#gold)"/>
+    <rect x="268" y="318" width="324" height="468" rx="22" fill="url(#parch)"/>
+    <rect x="290" y="342" width="280" height="38" rx="10" fill="#cdb27a"/>
+    <rect x="290" y="398" width="280" height="250" rx="12" fill="#2a1f4d"/>
+    <text x="430" y="610" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="bold" font-size="250" fill="url(#gold)">Я</text>
+    <rect x="290" y="668" width="280" height="14" rx="7" fill="#cdb27a"/>
+    <rect x="290" y="696" width="210" height="14" rx="7" fill="#cdb27a"/>
+    <rect x="290" y="724" width="240" height="14" rx="7" fill="#cdb27a"/>
+  </g>
+
+  <!-- искра -->
+  <g transform="translate(760 300)">
+    <circle r="70" fill="url(#glow)"/>
+    <path d="M0,-78 C8,-18 18,-8 78,0 C18,8 8,18 0,78 C-8,18 -18,8 -78,0 C-18,-8 -8,-18 0,-78 Z" fill="url(#gold)"/>
+  </g>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="4"/>
+</svg>

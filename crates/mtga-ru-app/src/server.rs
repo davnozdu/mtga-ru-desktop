@@ -103,6 +103,12 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
     }
 
     match (method, path) {
+        (Method::Get, "/favicon.png") | (Method::Get, "/favicon.ico") => {
+            Response::from_data(include_bytes!("../../../assets/icon/favicon-64.png").to_vec())
+                .with_header(Header::from_bytes("Content-Type", "image/png").unwrap())
+                .with_header(Header::from_bytes("Cache-Control", "max-age=86400").unwrap())
+        }
+
         (Method::Get, "/") => Response::from_data(WEB_UI_HTML.as_bytes().to_vec())
             .with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap()),
 
