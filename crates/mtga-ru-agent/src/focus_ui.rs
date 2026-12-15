@@ -22,6 +22,14 @@ pub const DIR_LEFT: u8 = 3;
 pub const DIR_RIGHT: u8 = 4;
 /// Без направления: выделить цель, ближайшую к текущей точке (первое нажатие, обновление экрана).
 pub const DIR_NEAREST: u8 = 5;
+/// Кнопка «Главная» верхнего меню (двойное B).
+pub const DIR_HOME: u8 = 6;
+/// Верхнее меню: ближайший по горизонтали пункт верхней полосы экрана (LB).
+pub const DIR_TOPBAR: u8 = 7;
+/// Главная кнопка экрана: Играть / Продолжить / Готово / кнопка хода (RB).
+pub const DIR_MAIN: u8 = 8;
+/// Снова показать рамку на текущей цели (после автоскрытия), из кэша, без пересканирования.
+pub const DIR_SHOW: u8 = 9;
 
 static NAV_DIR: AtomicU8 = AtomicU8::new(0);
 static BACK_REQ: AtomicBool = AtomicBool::new(false);
@@ -559,7 +567,12 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     }
 
     if back {
-        if let Some((nx, ny, _ux0, _uy0, uw, uh)) = st.find_back_button() {
+        if let Some((nx, ny)) = st.back_target() {
+            RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
+            RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
+            RES_FOUND.store(true, Ordering::Release);
+            RES_SEQ.fetch_add(1, Ordering::Release);
+        } else if let Some((nx, ny, _ux0, _uy0, uw, uh)) = st.find_back_button() {
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
             RES_W_BITS.store(uw.to_bits(), Ordering::Relaxed);
@@ -922,6 +935,33 @@ impl UiState {
         core::ptr::null_mut()
     }
 
+    /// Первая цель, имя объекта которой содержит один из шаблонов (без учёта регистра), по порядку шаблонов.
+    unsafe fn pick_named(&self, ts: &[Target], pats: &[&str]) -> Option<Target> {
+        let names: Vec<String> = ts.iter().map(|t| self.name_of(t.key as *mut MonoObject).to_lowercase()).collect();
+        for p in pats {
+            if let Some(i) = names.iter().position(|n| n.contains(p)) {
+                return Some(ts[i]);
+            }
+        }
+        None
+    }
+
+    /// Кнопка «назад/закрыть/отмена» среди найденных рейкастом целей.
+    unsafe fn back_target(&mut self) -> Option<(f32, f32)> {
+        self.rc.as_ref()?;
+        let (sw, sh) = self.screen_size();
+        if sw < 64.0 {
+            return None;
+        }
+        let ts = self.scan_targets(sw, sh);
+        self.targets = ts.clone();
+        self.scan_at = Some(std::time::Instant::now());
+        self.scan_size = (sw, sh);
+        let t = self.pick_named(&ts, BACK_NAMES)?;
+        let (cx, cy) = t.center();
+        Some((cx / sw, 1.0 - cy / sh))
+    }
+
     /// Обработчик нажатия под точкой (пиксели Unity) — 0, если там ничего нажимаемого.
     unsafe fn hit_handler(&self, px: f32, py: f32, cache: &mut Vec<(usize, usize)>) -> usize {
         let Some(rc) = self.rc.as_ref() else { return 0 };
@@ -1149,6 +1189,8 @@ impl UiState {
             // экран между нажатиями крестовины обычно тот же — берём цели из кэша (мгновенный переход);
             // «ближайшая» (после нажатия A/B, смены экрана) всегда пересканирует
             let fresh = dir != DIR_NEAREST
+                && dir != DIR_HOME
+                && dir != DIR_MAIN
                 && self.scan_at.map(|t| t.elapsed() < std::time::Duration::from_millis(1500)).unwrap_or(false)
                 && self.scan_size == (sw, sh);
             let targets = if fresh {
@@ -1161,7 +1203,14 @@ impl UiState {
                 t
             };
             let ms = t0.elapsed().as_millis();
-            let res = pick_target(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh);
+            let res = match dir {
+                DIR_HOME => self.pick_named(&targets, &["nav_home", "homebutton", "home_button"]),
+                DIR_MAIN => self.pick_named(&targets, MAIN_NAMES).or_else(|| pick_main_fallback(&targets, sw, sh)),
+                DIR_TOPBAR => pick_topbar(&targets, cur_nx * sw, sw, sh),
+                DIR_SHOW => pick_target(&targets, DIR_NEAREST, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh),
+                _ => pick_target(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh)
+                    .or_else(|| pick_wrap(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh)),
+            };
             if !fresh && self.logged_scan < 3 {
                 self.logged_scan += 1;
                 if let Some(log) = LOG_FN {
@@ -1576,4 +1625,55 @@ unsafe fn build_raycast_api(
     // тип MonoBehaviour держим, чтобы GC его не собрал
     (mono.gchandle_new)(type_mb, 0);
     Some(api)
+}
+
+/// Имена «главной кнопки» экрана MTGA (в порядке приоритета).
+const MAIN_NAMES: &[&str] = &[
+    "mainbutton", "continue", "done", "submit", "confirm", "accept", "promptbutton", "endturn",
+    "passbutton", "next", "play", "claim", "collect", "openpack", "ok_button", "okbutton",
+];
+/// Имена кнопок «назад / закрыть / отмена».
+const BACK_NAMES: &[&str] = &[
+    "backbutton", "back_button", "btn_back", "closebutton", "close_button", "btn_close", "exitbutton",
+    "cancelbutton", "cancel_button", "nav_back", "close", "back", "cancel", "exit",
+];
+
+/// Без имени — самая правая нижняя цель разумного размера (типичное место кнопки действия).
+fn pick_main_fallback(ts: &[Target], sw: f32, sh: f32) -> Option<Target> {
+    ts.iter()
+        .filter(|t| (t.x1 - t.x0) < sw * 0.3 && (t.y1 - t.y0) < sh * 0.25)
+        .filter(|t| t.center().1 < sh * 0.3 && t.center().0 > sw * 0.6)
+        .max_by(|a, b| {
+            let sa = a.center().0 / sw - a.center().1 / sh;
+            let sb = b.center().0 / sw - b.center().1 / sh;
+            sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied()
+}
+
+/// Верхняя полоса экрана (верхние 12%): пункт, ближайший по горизонтали к текущему.
+fn pick_topbar(ts: &[Target], cx: f32, _sw: f32, sh: f32) -> Option<Target> {
+    ts.iter()
+        .filter(|t| t.center().1 > sh * 0.88)
+        .min_by(|a, b| {
+            (a.center().0 - cx).abs().partial_cmp(&(b.center().0 - cx).abs()).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied()
+}
+
+/// Ничего нет в направлении — переход на противоположный край того же ряда/столбца (как в меню консолей).
+fn pick_wrap(ts: &[Target], dir: u8, cx: f32, cy: f32, sw: f32, sh: f32) -> Option<Target> {
+    let band_y = sh * 0.06;
+    let band_x = sw * 0.06;
+    let inside = |t: &Target| cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1;
+    let row = ts.iter().filter(|t| !inside(t) && (t.center().1 - cy).abs() < band_y.max((t.y1 - t.y0) * 0.5));
+    let col = ts.iter().filter(|t| !inside(t) && (t.center().0 - cx).abs() < band_x.max((t.x1 - t.x0) * 0.5));
+    let cmp = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);
+    match dir {
+        DIR_RIGHT => row.min_by(|a, b| cmp(a.center().0, b.center().0)).copied(),
+        DIR_LEFT => row.max_by(|a, b| cmp(a.center().0, b.center().0)).copied(),
+        DIR_UP => col.min_by(|a, b| cmp(a.center().1, b.center().1)).copied(),
+        DIR_DOWN => col.max_by(|a, b| cmp(a.center().1, b.center().1)).copied(),
+        _ => None,
+    }
 }

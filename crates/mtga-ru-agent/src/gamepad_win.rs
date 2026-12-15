@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
@@ -308,6 +308,10 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
             let mut logged_pad = false;
             let mut logged_bridge = false;
             let mut logged_input = false;
+            // рамка гаснет сама (слой), а следующее нажатие сначала только показывает её на месте
+            let mut last_nav = std::time::Instant::now();
+            let mut last_b: Option<std::time::Instant> = None;
+            const HIDE_AFTER: Duration = Duration::from_millis(5000);
 
             loop {
                 std::thread::sleep(Duration::from_millis(16)); // ~60 Гц
@@ -377,7 +381,14 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
 
                 if fire != 0 {
                     // первое нажатие — просто выделить ближайшее к центру, дальше — переход
-                    let d = if focused { fire } else { crate::focus_ui::DIR_NEAREST };
+                    let d = if !focused {
+                        crate::focus_ui::DIR_NEAREST
+                    } else if last_nav.elapsed() >= HIDE_AFTER {
+                        crate::focus_ui::DIR_SHOW
+                    } else {
+                        fire
+                    };
+                    last_nav = std::time::Instant::now();
                     if let Some((rx, ry, _, _)) = nav_wait(d, nx, ny) {
                         nx = rx;
                         ny = ry;
@@ -451,7 +462,32 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     tap_key(hwnd, VK_SPACE);
                     refresh_at = Some(std::time::Instant::now());
                 }
+                let double_b = (pressed & BTN_B) != 0
+                    && last_b.map(|t| t.elapsed() < Duration::from_millis(450)).unwrap_or(false);
                 if (pressed & BTN_B) != 0 {
+                    last_b = if double_b { None } else { Some(std::time::Instant::now()) };
+                }
+                if double_b {
+                    // двойное B — на главный экран: кнопка «Главная»; если её нет (матч) — меню игры (Esc)
+                    std::thread::sleep(Duration::from_millis(250));
+                    if let Some((rx, ry, _, _)) = nav_wait(crate::focus_ui::DIR_HOME, nx, ny) {
+                        nx = rx;
+                        ny = ry;
+                        focused = true;
+                        crate::touch_win::set_gamepad_input(true);
+                        hover_client(hwnd, nx * w, ny * h);
+                        std::thread::sleep(Duration::from_millis(12));
+                        send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                        std::thread::sleep(Duration::from_millis(18));
+                        send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                        std::thread::sleep(Duration::from_millis(12));
+                        crate::touch_win::set_gamepad_input(false);
+                        on_log("геймпад: двойное B — на главную");
+                    } else {
+                        tap_key(hwnd, VK_ESCAPE);
+                    }
+                    refresh_at = Some(std::time::Instant::now());
+                } else if (pressed & BTN_B) != 0 {
                     // «Назад»: кнопка Закрыть/Отмена/Назад, если есть; иначе правый клик (отмена в матче)
                     let seq = crate::focus_ui::request_smart_back();
                     let mut back = None;
@@ -482,16 +518,20 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     tap_key(hwnd, VK_ESCAPE);
                     refresh_at = Some(std::time::Instant::now());
                 }
-                if (pressed & BTN_LB) != 0 {
-                    tap_key(hwnd, 0x5A); // Z — отменить
-                }
-                if (pressed & BTN_RB) != 0 {
-                    send_key(hwnd, VK_SHIFT, false);
-                    std::thread::sleep(Duration::from_millis(10));
-                    tap_key(hwnd, VK_RETURN);
-                    std::thread::sleep(Duration::from_millis(10));
-                    send_key(hwnd, VK_SHIFT, true);
-                    refresh_at = Some(std::time::Instant::now());
+                // LB — к верхнему меню, RB — к главной кнопке экрана (Играть / Продолжить / кнопка хода)
+                for (btn, d) in [(BTN_LB, crate::focus_ui::DIR_TOPBAR), (BTN_RB, crate::focus_ui::DIR_MAIN)] {
+                    if (pressed & btn) != 0 {
+                        if let Some((rx, ry, _, _)) = nav_wait(d, nx, ny) {
+                            nx = rx;
+                            ny = ry;
+                            focused = true;
+                            last_nav = std::time::Instant::now();
+                            crate::touch_win::set_gamepad_input(true);
+                            hover_client(hwnd, nx * w, ny * h);
+                            crate::touch_win::set_gamepad_input(a_down);
+                        }
+                        refresh_at = None;
+                    }
                 }
                 if (pressed & BTN_BACK) != 0 {
                     on_toggle_orig();

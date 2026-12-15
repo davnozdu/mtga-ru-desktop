@@ -22,10 +22,13 @@ import time
 from Xlib import X, display
 from Xlib.ext import shape
 
-THICK = 4          # толщина рамки
+THICK = 4          # толщина уголков
 GLOW = 6           # ширина свечения снаружи
-PAD = 3            # отступ рамки от объекта
-PULSE_SEC = 4.0    # сколько пульсировать после последнего движения
+PAD = 4            # отступ уголков от объекта
+CORNER = 0.22      # длина уголка — доля меньшей стороны (уголки не закрывают соседние карты)
+PULSE_SEC = 5.0    # сколько пульсировать после последнего нажатия
+HIDE_SEC = 5.0     # через сколько секунд без нажатий рамка гаснет
+FADE_SEC = 0.35    # время угасания
 FLY_SEC = 0.09     # время перелёта к новой цели
 
 
@@ -94,27 +97,31 @@ class Overlay:
             self.win.fill_rectangle(self.gc, int(x0) - m, int(y0) - m, int(x1 - x0) + 2 * m, int(y1 - y0) + 2 * m)
             self.drawn = None
 
-    def frame(self, x0, y0, x1, y1, t, col):
+    def frame(self, x0, y0, x1, y1, t, col, L):
+        """Четыре уголка длиной L (как фокус в консольных меню)."""
         self.gc.change(foreground=col)
-        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
-        self.win.fill_rectangle(self.gc, x0 - t, y0 - t, x1 - x0 + 2 * t, t)
-        self.win.fill_rectangle(self.gc, x0 - t, y1, x1 - x0 + 2 * t, t)
-        self.win.fill_rectangle(self.gc, x0 - t, y0, t, y1 - y0)
-        self.win.fill_rectangle(self.gc, x1, y0, t, y1 - y0)
+        x0, y0, x1, y1, L = int(x0), int(y0), int(x1), int(y1), int(L)
+        f = self.win.fill_rectangle
+        g = self.gc
+        # верх-лево, верх-право, низ-лево, низ-право: горизонтальная и вертикальная палочки
+        f(g, x0 - t, y0 - t, L + t, t); f(g, x0 - t, y0, t, L)
+        f(g, x1 - L, y0 - t, L + t, t); f(g, x1, y0, t, L)
+        f(g, x0 - t, y1, L + t, t);     f(g, x0 - t, y1 - L, t, L)
+        f(g, x1 - L, y1, L + t, t);     f(g, x1, y1 - L, t, L)
 
-    def draw(self, rect, pulse):
-        """rect в пикселях экрана; pulse 0..1 — фаза свечения (None — статично)."""
+    def draw(self, rect, pulse, alpha=1.0):
+        """rect в пикселях экрана; pulse 0..1 — фаза свечения (None — статично); alpha — угасание."""
         self.clear()
         x0, y0, x1, y1 = rect
         x0 -= PAD; y0 -= PAD; x1 += PAD; y1 += PAD
         p = 0.5 if pulse is None else pulse
-        # свечение: несколько полупрозрачных колец снаружи, их яркость пульсирует
+        L = max(14, min(x1 - x0, y1 - y0) * CORNER)
+        # свечение уголков, его яркость пульсирует
         for i in range(GLOW, 0, -2):
-            a = (0.10 + 0.30 * p) * (1.0 - i / (GLOW + 1))
-            self.frame(x0 - THICK - i + 2, y0 - THICK - i + 2, x1 + THICK + i - 2, y1 + THICK + i - 2, 2, argb(a, 255, 200, 60))
-        # сама рамка: золото, яркость дышит
-        k = 0.78 + 0.22 * p
-        self.frame(x0, y0, x1, y1, THICK, argb(0.97, 255 * k, 214 * k, 74 * k))
+            a = alpha * (0.12 + 0.35 * p) * (1.0 - i / (GLOW + 1))
+            self.frame(x0 - i, y0 - i, x1 + i, y1 + i, 2, argb(a, 255, 200, 60), L + i)
+        k = 0.75 + 0.25 * p
+        self.frame(x0, y0, x1, y1, THICK, argb(0.97 * alpha, 255 * k, 214 * k, 74 * k), L)
         self.drawn = (x0 - THICK, y0 - THICK, x1 + THICK, y1 + THICK)
         self.d.flush()
 
@@ -170,6 +177,17 @@ def main():
         if not alive and ov.mapped:
             cur = src = dst = None
             ov.show(False)
+        idle = now - fly_t0 if dst else 0.0
+        if dst and idle >= HIDE_SEC:
+            # ничего не нажимали — плавно гасим и убираем слой (дальше полный покой)
+            fade = (idle - HIDE_SEC) / FADE_SEC
+            if fade < 1.0:
+                ov.draw(cur or dst, None, 1.0 - fade)
+                time.sleep(1 / 30)
+            else:
+                cur = src = dst = None
+                ov.show(False)
+            continue
         if dst and now < active_until:
             k = min(1.0, (now - fly_t0) / FLY_SEC)
             k = 1 - (1 - k) ** 3   # плавное замедление
