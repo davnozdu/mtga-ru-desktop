@@ -642,21 +642,42 @@ impl UiState {
             return false;
         }
         self.frame_init_tried = true;
-        if let Some(log) = LOG_FN {
-            log("фокус-рамка: создаю Canvas...");
+        // если прошлое создание рамки уронило игру — больше не пробуем (метка остаётся на диске)
+        let marker = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("mtga_ru").join("frame_try.marker")));
+        if let Some(m) = &marker {
+            if m.exists() {
+                if let Some(log) = LOG_FN {
+                    log("фокус-рамка: прошлая попытка уронила игру — рамка выключена (навигация работает)");
+                }
+                return false;
+            }
+            let _ = std::fs::write(m, b"1");
         }
+        let step = |n: &str| {
+            if let Some(log) = LOG_FN {
+                log(&format!("фокус-рамка: {}", n));
+            }
+        };
+        step("создаю Canvas...");
 
         let canvas_go = self.create_go("MTGARU_FocusCanvas");
         if !self.unity_alive(canvas_go) {
+            step("GameObject не создан");
             return false;
         }
+        step("GameObject создан");
         let mut dd_args = [canvas_go as *mut c_void];
         invoke_args(self.mono, self.m_dont_destroy, core::ptr::null_mut(), &mut dd_args);
+        step("DontDestroyOnLoad");
 
         let canvas_comp = self.add_component(canvas_go, self.cls_canvas);
         if canvas_comp.is_null() {
+            step("Canvas не добавлен");
             return false;
         }
+        step("Canvas добавлен");
         let mut mode: i32 = 0; // RenderMode.ScreenSpaceOverlay
         let mut m_args = [&mut mode as *mut i32 as *mut c_void];
         invoke_args(self.mono, self.m_canvas_set_mode, canvas_comp, &mut m_args);
@@ -682,7 +703,11 @@ impl UiState {
             }
             let img = self.add_component(bgo, self.cls_image);
             if img.is_null() {
+                step("Image не добавлен");
                 return false;
+            }
+            if i == 0 {
+                step("первая полоса: Image добавлен");
             }
             let mut c_args = [&mut gold as *mut Color as *mut c_void];
             invoke_args(self.mono, self.m_img_set_color, img, &mut c_args);
@@ -707,6 +732,9 @@ impl UiState {
 
         self.h_canvas_go = (self.mono.gchandle_new)(canvas_go, 0);
         self.frame_visible = true;
+        if let Some(m) = &marker {
+            let _ = std::fs::remove_file(m);
+        }
         if let Some(log) = LOG_FN {
             log("фокус-рамка Unity: золотая рамка создана (ScreenSpaceOverlay)");
         }
