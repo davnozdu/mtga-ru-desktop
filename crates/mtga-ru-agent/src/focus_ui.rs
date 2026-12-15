@@ -678,13 +678,12 @@ impl UiState {
             return false;
         }
         step("Canvas добавлен");
-        let mut mode: i32 = 0; // RenderMode.ScreenSpaceOverlay
-        let mut m_args = [&mut mode as *mut i32 as *mut c_void];
-        invoke_args(self.mono, self.m_canvas_set_mode, canvas_comp, &mut m_args);
-
+        // renderMode не трогаем: у нового Canvas он уже ScreenSpaceOverlay, а set_renderMode
+        // на свежем Canvas роняет UnityPlayer (проверено на ROG Ally / Proton)
         let mut order: i32 = 32760;
         let mut o_args = [&mut order as *mut i32 as *mut c_void];
         invoke_args(self.mono, self.m_canvas_set_order, canvas_comp, &mut o_args);
+        step("sortingOrder задан");
 
         let canvas_tr = self.mono.invoke_no_args(self.m_get_transform, canvas_go);
         if canvas_tr.is_null() {

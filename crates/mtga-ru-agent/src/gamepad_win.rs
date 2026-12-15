@@ -224,6 +224,24 @@ unsafe fn hover_client(hwnd: HWND, cx: f32, cy: f32) {
     let mut pt = POINT { x: cx as i32, y: cy as i32 };
     ClientToScreen(hwnd, &mut pt);
     SetCursorPos(pt.x, pt.y);
+    // игра (Input System) берёт мышь из системного ввода — SetCursorPos/WM_MOUSEMOVE она не видит;
+    // абсолютное перемещение через SendInput даёт ей настоящее «наведение» (курсор при этом скрыт)
+    let sw = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(0).max(1); // SM_CXSCREEN
+    let sh = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(1).max(1); // SM_CYSCREEN
+    let inp = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: ((pt.x as i64 * 65535 + sw as i64 / 2) / (sw as i64 - 1).max(1)) as i32,
+                dy: ((pt.y as i64 * 65535 + sh as i64 / 2) / (sh as i64 - 1).max(1)) as i32,
+                mouseData: 0,
+                dwFlags: 0x0001 | 0x8000, // MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    SendInput(1, &inp, core::mem::size_of::<INPUT>() as i32);
     PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(cx as i32, cy as i32));
 }
 
