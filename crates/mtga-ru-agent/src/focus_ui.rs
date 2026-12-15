@@ -42,6 +42,13 @@ static RES_NX_BITS: AtomicU32 = AtomicU32::new(0);
 static RES_NY_BITS: AtomicU32 = AtomicU32::new(0);
 static RES_W_BITS: AtomicU32 = AtomicU32::new(0);
 static RES_H_BITS: AtomicU32 = AtomicU32::new(0);
+/// Вид выбранной цели: 1 — карта (CardInput), 2 — карта в руке (разыгрывается двойным кликом).
+static RES_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// Вид последней выбранной цели (см. RES_KIND).
+pub fn focused_kind() -> u8 {
+    RES_KIND.load(Ordering::Acquire)
+}
 
 static FALLBACK_DIRTY: AtomicBool = AtomicBool::new(false);
 static FALLBACK_NX_BITS: AtomicU32 = AtomicU32::new(0);
@@ -177,6 +184,8 @@ struct Target {
     sx: f32,
     sy: f32,
     n: u32,
+    /// 1 — карта матча (обработчик CardInput)
+    kind: u8,
 }
 
 impl Target {
@@ -890,6 +899,32 @@ impl UiState {
         String::from_utf16_lossy(self.mono.str_slice(n)).chars().take(40).collect()
     }
 
+    /// Карта матча: на объекте есть компонент CardInput (клики по картам MTGA).
+    unsafe fn is_card(&self, go: *mut MonoObject) -> bool {
+        let Some(rc) = self.rc.as_ref() else { return false };
+        let (Some(arr_len), Some(arr_addr), Some(cname)) =
+            (self.mono.array_length, self.mono.array_addr_with_size, self.mono.class_get_name)
+        else {
+            return false;
+        };
+        let mut args = [rc.type_monobehaviour as *mut c_void];
+        let comps = invoke_args(self.mono, rc.m_go_get_components, go, &mut args);
+        if comps.is_null() {
+            return false;
+        }
+        for i in 0..arr_len(comps).min(32) {
+            let c = *(arr_addr(comps, core::mem::size_of::<*mut MonoObject>() as i32, i) as *const *mut MonoObject);
+            if c.is_null() {
+                continue;
+            }
+            let nm = cname((self.mono.object_get_class)(c));
+            if !nm.is_null() && CStr::from_ptr(nm).to_bytes() == b"CardInput" {
+                return true;
+            }
+        }
+        false
+    }
+
     /// GameObject с обработчиком нажатия: сам объект или ближайший предок (до 10 уровней).
     unsafe fn click_handler(&self, rc: &RaycastApi, go: *mut MonoObject) -> *mut MonoObject {
         let Some(assignable) = self.mono.class_is_assignable_from else { return core::ptr::null_mut() };
@@ -1148,7 +1183,17 @@ impl UiState {
                     t.sy += py;
                     t.n += 1;
                 } else {
-                    out.push(Target { key: handler, x0: px, y0: py, x1: px, y1: py, sx: px, sy: py, n: 1 });
+                    out.push(Target {
+                        key: handler,
+                        x0: px,
+                        y0: py,
+                        x1: px,
+                        y1: py,
+                        sx: px,
+                        sy: py,
+                        n: 1,
+                        kind: self.is_card(handler as *mut MonoObject) as u8,
+                    });
                 }
             }
         }
@@ -1231,6 +1276,9 @@ impl UiState {
             }
             if let Some(mut t) = res {
                 self.refine_edges(&mut t, sw, sh);
+                // карта в руке — нижняя полоса экрана (рука MTGA); её разыгрывают двойным кликом
+                let hand = t.kind == 1 && t.center().1 < sh * 0.2;
+                RES_KIND.store(if hand { 2 } else { t.kind }, Ordering::Release);
                 let (cx, cy) = t.center();
                 let pad = 2.0;
                 return Some((

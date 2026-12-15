@@ -437,7 +437,21 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                             focused = true;
                         }
                     }
-                    if focused {
+                    if focused && crate::focus_ui::focused_kind() == 2 {
+                        // карта в руке: MTGA разыгрывает её двойным кликом (одиночный только выделяет)
+                        crate::touch_win::set_cursor_hidden(true);
+                        crate::touch_win::set_gamepad_input(true);
+                        hover_client(hwnd, nx * w, ny * h);
+                        for _ in 0..2 {
+                            std::thread::sleep(Duration::from_millis(20));
+                            send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                            std::thread::sleep(Duration::from_millis(25));
+                            send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                        }
+                        std::thread::sleep(Duration::from_millis(12));
+                        crate::touch_win::set_gamepad_input(false);
+                        refresh_at = Some(std::time::Instant::now());
+                    } else if focused {
                         a_down = true;
                         crate::touch_win::set_cursor_hidden(true);
                         crate::touch_win::set_gamepad_input(true);
