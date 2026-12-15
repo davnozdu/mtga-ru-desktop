@@ -1,23 +1,13 @@
-//! Native XInput + Arrow-Key Gamepad controller for MTG Arena (ROG Ally / Steam Deck / Windows).
+//! Геймпад для MTG Arena (ROG Ally / Steam Deck / Xbox) — консольное управление без курсора.
 //!
-//! Works seamlessly alongside Touch Mode:
-//! - Pressing D-Pad (or Arrow keys) or moving a stick shows the cursor and snaps between UI/board zones.
-//! - Touching the screen hides the cursor again (pure iPad mode).
+//! Крестовина или левый стик переводят золотую рамку между тем, что реально можно нажать на экране
+//! (кнопки, вкладки, карты в руке и на поле): цели находит `focus_ui` рейкастом Unity.
+//! Курсор скрыт; нажатия синтезируются в центр выделенной цели.
 //!
-//! D-Pad Zones:
-//! - Zone 0 (Top Menu, y=4.5%): snaps across Главная, Профиль, Колоды, Бустеры, Магазин, Мастерство, Настройки
-//! - Zone 1 (Opponent Board, y=34%)
-//! - Zone 2 (Your Board, y=62%)
-//! - Zone 3 (Hand / Play button, y=91%): steps card-by-card across your hand (and right to Play!)
-//!
-//! Buttons:
-//! - A: Left Click (press & hold supported for dragging cards!)
-//! - X: Right Click (zoom / inspect card)
-//! - Y: Space (Confirm / Pass priority / Resolve)
-//! - B: Esc (Cancel / Back / Close menu)
-//! - LB: Z (Undo), RB: Shift+Enter (Pass Turn)
-//! - LT / RT: Mouse Wheel Down / Up (scroll Collection / Deck Builder)
-//! - Back / View: Live toggle Russian <-> Original (EN)
+//! Кнопки: A — нажать (удержание — перетащить), X — рассмотреть карту (ПКМ), Y — Space,
+//! B — назад/закрыть/отмена, Start — меню (Esc), LB — Z (отменить), RB — Shift+Enter (передать ход),
+//! правый стик / триггеры — прокрутка, View — русский ↔ оригинал.
+//! Источники ввода: XInput (Windows, Proton) и мост SteamOS `mtga_ru/gamepad.bin` (плагин Decky).
 
 #![cfg(all(windows, target_arch = "x86_64"))]
 
@@ -31,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE,
     VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
@@ -74,8 +64,6 @@ const BTN_B: u16 = 0x2000;
 const BTN_X: u16 = 0x4000;
 const BTN_Y: u16 = 0x8000;
 
-// Exact normalized X coordinates for MTGA Top Navigation Bar (Главная, Профиль, Колоды, Бустеры, Магазин, Мастерство, Настройки)
-const TOP_MENU_X: &[f32] = &[0.055, 0.135, 0.210, 0.285, 0.360, 0.440, 0.960];
 
 #[inline]
 fn make_lparam(x: i32, y: i32) -> LPARAM {
@@ -185,31 +173,6 @@ unsafe fn tap_key(hwnd: HWND, vk: u16) {
     send_key(hwnd, vk, true);
 }
 
-/// Moves Win32 cursor, wakes Gamescope cursor via MOUSEEVENTF_MOVE, and posts WM_MOUSEMOVE to Unity HWND.
-unsafe fn move_client(hwnd: HWND, cx: f32, cy: f32) {
-    let ix = cx as i32;
-    let iy = cy as i32;
-    let mut pt = POINT { x: ix, y: iy };
-    ClientToScreen(hwnd, &mut pt);
-    SetCursorPos(pt.x, pt.y);
-    // Wake Gamescope's auto-hidden cursor plane with a zero-delta relative move
-    let wake = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: 0,
-                dwFlags: MOUSEEVENTF_MOVE,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    SendInput(1, &wake, core::mem::size_of::<INPUT>() as i32);
-    PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(ix, iy));
-}
-
 #[inline]
 unsafe fn key_down(vk: i32) -> bool {
     (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
@@ -256,6 +219,48 @@ fn read_bridge_gamepad(path: &PathBuf, out: &mut XInputGamepad) -> bool {
     true
 }
 
+/// Переводит невидимый курсор на цель (для подсветки наведения в игре) — без показа курсора.
+unsafe fn hover_client(hwnd: HWND, cx: f32, cy: f32) {
+    let mut pt = POINT { x: cx as i32, y: cy as i32 };
+    ClientToScreen(hwnd, &mut pt);
+    SetCursorPos(pt.x, pt.y);
+    PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(cx as i32, cy as i32));
+}
+
+/// Запрос к фокус-навигации на главном потоке Unity и ожидание ответа (скан занимает кадр-другой).
+fn nav_wait(dir: u8, nx: f32, ny: f32) -> Option<(f32, f32, f32, f32)> {
+    let seq = crate::focus_ui::request_nav(dir, nx, ny);
+    for _ in 0..120 {
+        std::thread::sleep(Duration::from_millis(5));
+        if let Some(r) = crate::focus_ui::poll_nav_result(seq) {
+            return r;
+        }
+    }
+    None
+}
+
+/// Направление левого стика с порогом (стик работает как крестовина, не как мышь).
+fn stick_dir(g: &XInputGamepad) -> u8 {
+    let x = g.thumb_lx as f32 / 32767.0;
+    let y = g.thumb_ly as f32 / 32767.0;
+    if x.abs() < 0.55 && y.abs() < 0.55 {
+        return 0;
+    }
+    if y.abs() >= x.abs() {
+        if y > 0.0 { crate::focus_ui::DIR_UP } else { crate::focus_ui::DIR_DOWN }
+    } else if x > 0.0 {
+        crate::focus_ui::DIR_RIGHT
+    } else {
+        crate::focus_ui::DIR_LEFT
+    }
+}
+
+/// Консольное управление без курсора:
+/// крестовина / левый стик — золотая рамка переходит к соседней кнопке или карте (то, что реально
+/// получает нажатие на экране); A — нажать (удержание — перетащить: двигайте рамку, не отпуская A);
+/// X — правый клик (рассмотреть карту); Y — Space; B — назад/отмена; Start — меню (Esc);
+/// LB — Z (отменить), RB — Shift+Enter (передать ход); правый стик и триггеры — прокрутка;
+/// View — русский / оригинал.
 pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
     let _ = std::thread::Builder::new()
         .name("mtga-ru-gamepad".into())
@@ -266,28 +271,28 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 .and_then(|p| p.parent().map(|d| d.join("mtga_ru").join("gamepad.bin")))
                 .unwrap_or_else(|| PathBuf::from("mtga_ru\\gamepad.bin"));
             on_log(&format!(
-                "геймпад: активен (XInput={}, bridge=вкл, стрелки=вкл; крестовина/стик = навигация, A=клик, B=отмена, X=карта, Y=Space, Start=меню, View=РУ/EN)",
+                "геймпад: активен без курсора (XInput={}, мост SteamOS=вкл; крестовина/стик — рамка по кнопкам и картам, A — нажать, B — назад, X — рассмотреть, Y — Space, Start — меню, View — РУ/EN)",
                 xinput_get_state.is_some()
             ));
 
-            // Start at Top Menu (Главная); D-Pad ONLY moves selection (never auto-clicks!), A = Confirm/Click.
-            let mut top_idx: usize = 0;
-            let mut nx: f32 = TOP_MENU_X[0];
-            let mut ny: f32 = 0.045;
-            // 8 smart UI rows covering Top Menu, Packs ("Открыть"), Decks, Store, Boards, Play button, and Hand
-            let zone_y: [f32; 8] = [0.045, 0.16, 0.30, 0.46, 0.60, 0.74, 0.85, 0.93];
-            let mut zone: usize = 0;
+            // фокус — центр выделенной цели, в долях окна (0..1, y сверху вниз)
+            let mut nx: f32 = 0.5;
+            let mut ny: f32 = 0.5;
+            let mut focused = false;
+            let mut refresh_at: Option<std::time::Instant> = None;
 
             let mut prev_btns: u16 = 0;
             let mut prev_arrows: u8 = 0;
-            let mut dpad_hold_ticks: u8 = 0;
+            let mut prev_dir: u8 = 0;
+            let mut hold_ticks: u16 = 0;
             let mut wheel_cd: u8 = 0;
+            let mut a_down = false;
             let mut logged_pad = false;
             let mut logged_bridge = false;
             let mut logged_input = false;
 
             loop {
-                std::thread::sleep(Duration::from_millis(16)); // ~60 Hz
+                std::thread::sleep(Duration::from_millis(16)); // ~60 Гц
                 let hwnd = get_hwnd();
                 if hwnd.is_null() {
                     std::thread::sleep(Duration::from_millis(200));
@@ -300,7 +305,6 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let w = (rect.right - rect.left).max(1) as f32;
                 let h = (rect.bottom - rect.top).max(1) as f32;
 
-                // Poll XInput (0..4)
                 let mut g = XInputGamepad::default();
                 if let Some(get_state) = xinput_get_state {
                     let mut st = XInputState::default();
@@ -309,26 +313,22 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                             g = st.gamepad;
                             if !logged_pad {
                                 logged_pad = true;
-                                on_log("геймпад: обнаружен XInput-контроллер (ROG Ally / Xbox)");
+                                on_log("геймпад: обнаружен XInput-контроллер");
                             }
                             break;
                         }
                     }
                 }
-
-                // Poll Linux Decky joystick bridge (`mtga_ru/gamepad.bin`)
                 if read_bridge_gamepad(&bridge_path, &mut g) && !logged_bridge {
                     logged_bridge = true;
                     on_log("геймпад: подключён мост SteamOS (/dev/input/js* -> gamepad.bin)");
                 }
 
-                // Also poll keyboard arrow keys (in case Steam Input maps D-Pad to arrows!)
                 let mut arrows: u8 = 0;
                 if key_down(VK_UP as i32) { arrows |= 1; }
                 if key_down(VK_DOWN as i32) { arrows |= 2; }
                 if key_down(VK_LEFT as i32) { arrows |= 4; }
                 if key_down(VK_RIGHT as i32) { arrows |= 8; }
-                let arrow_pressed = arrows & !prev_arrows;
                 prev_arrows = arrows;
 
                 let b = g.buttons;
@@ -336,173 +336,136 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                 let released = prev_btns & !b;
                 prev_btns = b;
 
-                // Support smooth console auto-repeat when holding D-Pad (~240ms delay, then every ~96ms)
-                let dpad_held = (b & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT)) != 0 || arrows != 0;
-                let mut repeat_fire = false;
-                if dpad_held {
-                    dpad_hold_ticks = dpad_hold_ticks.saturating_add(1);
-                    if dpad_hold_ticks >= 15 && (dpad_hold_ticks - 15) % 6 == 0 {
-                        repeat_fire = true;
-                    }
-                } else {
-                    dpad_hold_ticks = 0;
-                }
-
-                let go_up = (pressed & DPAD_UP) != 0 || (arrow_pressed & 1) != 0
-                    || (repeat_fire && ((b & DPAD_UP) != 0 || (arrows & 1) != 0));
-                let go_down = (pressed & DPAD_DOWN) != 0 || (arrow_pressed & 2) != 0
-                    || (repeat_fire && ((b & DPAD_DOWN) != 0 || (arrows & 2) != 0));
-                let go_left = (pressed & DPAD_LEFT) != 0 || (arrow_pressed & 4) != 0
-                    || (repeat_fire && ((b & DPAD_LEFT) != 0 || (arrows & 4) != 0));
-                let go_right = (pressed & DPAD_RIGHT) != 0 || (arrow_pressed & 8) != 0
-                    || (repeat_fire && ((b & DPAD_RIGHT) != 0 || (arrows & 8) != 0));
-
-                let mut moved = false;
-
-                // Smooth 8-row navigation (MTGA uses custom IPointerClickHandler buttons, not standard UI.Selectable)
-                if go_down {
-                    if zone + 1 < zone_y.len() {
-                        zone += 1;
-                    }
-                    ny = zone_y[zone];
-                    if zone == 7 {
-                        nx = nx.clamp(0.18, 0.90);
-                    }
-                    moved = true;
-                }
-                if go_up {
-                    if zone > 0 {
-                        zone -= 1;
-                    }
-                    ny = zone_y[zone];
-                    if zone == 0 {
-                        nx = TOP_MENU_X[top_idx];
-                    }
-                    moved = true;
-                }
-                if go_left {
-                    if zone == 0 {
-                        top_idx = if top_idx == 0 { TOP_MENU_X.len() - 1 } else { top_idx - 1 };
-                        nx = TOP_MENU_X[top_idx];
+                // одно направление из крестовины, стрелок или стика; повтор при удержании
+                let mut dir: u8 = 0;
+                if b & DPAD_UP != 0 || arrows & 1 != 0 { dir = crate::focus_ui::DIR_UP; }
+                else if b & DPAD_DOWN != 0 || arrows & 2 != 0 { dir = crate::focus_ui::DIR_DOWN; }
+                else if b & DPAD_LEFT != 0 || arrows & 4 != 0 { dir = crate::focus_ui::DIR_LEFT; }
+                else if b & DPAD_RIGHT != 0 || arrows & 8 != 0 { dir = crate::focus_ui::DIR_RIGHT; }
+                else { dir = stick_dir(&g); }
+                let mut fire = 0u8;
+                if dir != 0 {
+                    if dir != prev_dir {
+                        hold_ticks = 0;
+                        fire = dir;
                     } else {
-                        let step = if zone == 7 { 0.06 } else { 0.08 };
-                        nx = (nx - step).clamp(0.04, 0.96);
-                    }
-                    ny = zone_y[zone];
-                    moved = true;
-                }
-                if go_right {
-                    if zone == 0 {
-                        top_idx = (top_idx + 1) % TOP_MENU_X.len();
-                        nx = TOP_MENU_X[top_idx];
-                    } else {
-                        let step = if zone == 7 { 0.06 } else { 0.08 };
-                        nx = (nx + step).clamp(0.04, 0.96);
-                    }
-                    ny = zone_y[zone];
-                    moved = true;
-                }
-
-                // Left Stick = Smooth fine cursor
-                let sx = stick_axis(g.thumb_lx);
-                let sy = -stick_axis(g.thumb_ly);
-                if sx != 0.0 || sy != 0.0 {
-                    nx = (nx + sx * 0.014).clamp(0.01, 0.99);
-                    ny = (ny + sy * 0.020).clamp(0.01, 0.99);
-                    let mut best_z = 0;
-                    let mut best_d = f32::MAX;
-                    for (zi, &zy) in zone_y.iter().enumerate() {
-                        let d = (ny - zy).abs();
-                        if d < best_d {
-                            best_d = d;
-                            best_z = zi;
+                        hold_ticks = hold_ticks.saturating_add(1);
+                        if hold_ticks >= 18 && (hold_ticks - 18) % 8 == 0 {
+                            fire = dir;
                         }
                     }
-                    zone = best_z;
-                    moved = true;
                 }
+                prev_dir = dir;
 
-                if moved {
-                    if !logged_input {
-                        logged_input = true;
-                        on_log(&format!(
-                            "геймпад: первый ввод (XInput_btns=0x{:04x}, arrows=0x{:02x}, zone={}, x={:.0}, y={:.0})",
-                            b, arrows, zone, nx * w, ny * h
-                        ));
+                if fire != 0 {
+                    // первое нажатие — просто выделить ближайшее к центру, дальше — переход
+                    let d = if focused { fire } else { crate::focus_ui::DIR_NEAREST };
+                    if let Some((rx, ry, _, _)) = nav_wait(d, nx, ny) {
+                        nx = rx;
+                        ny = ry;
+                        focused = true;
+                        crate::touch_win::set_cursor_hidden(true);
+                        crate::touch_win::set_gamepad_input(true);
+                        hover_client(hwnd, nx * w, ny * h);
+                        crate::touch_win::set_gamepad_input(a_down);
+                        if !logged_input {
+                            logged_input = true;
+                            on_log(&format!("геймпад: первая цель выбрана ({:.0}, {:.0})", nx * w, ny * h));
+                        }
                     }
-                    crate::touch_win::set_cursor_hidden(false);
-                    move_client(hwnd, nx * w, ny * h);
+                    refresh_at = None;
                 }
 
-                // Buttons: use SendInput so BOTH Unity EventSystem and Input.GetMouseButtonDown register clicks under Gamescope!
+                // после нажатия экран обычно меняется — переставляем рамку на ближайшую живую цель
+                if let Some(t) = refresh_at {
+                    if t.elapsed() >= Duration::from_millis(700) && !a_down {
+                        refresh_at = None;
+                        match nav_wait(crate::focus_ui::DIR_NEAREST, nx, ny) {
+                            Some((rx, ry, _, _)) => {
+                                nx = rx;
+                                ny = ry;
+                            }
+                            None => {
+                                focused = false;
+                                crate::focus_ui::hide_frame();
+                            }
+                        }
+                    }
+                }
+
                 if (pressed & BTN_A) != 0 {
-                    crate::touch_win::set_cursor_hidden(false);
-                    crate::touch_win::set_gamepad_input(true);
-                    move_client(hwnd, nx * w, ny * h);
-                    std::thread::sleep(Duration::from_millis(8));
-                    send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                    if !focused {
+                        if let Some((rx, ry, _, _)) = nav_wait(crate::focus_ui::DIR_NEAREST, nx, ny) {
+                            nx = rx;
+                            ny = ry;
+                            focused = true;
+                        }
+                    }
+                    if focused {
+                        a_down = true;
+                        crate::touch_win::set_cursor_hidden(true);
+                        crate::touch_win::set_gamepad_input(true);
+                        hover_client(hwnd, nx * w, ny * h);
+                        std::thread::sleep(Duration::from_millis(12));
+                        send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                    }
                 }
-                if (released & BTN_A) != 0 {
+                if (released & BTN_A) != 0 && a_down {
+                    hover_client(hwnd, nx * w, ny * h);
                     send_mouse_flag(MOUSEEVENTF_LEFTUP);
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(12));
                     crate::touch_win::set_gamepad_input(false);
+                    a_down = false;
+                    refresh_at = Some(std::time::Instant::now());
                 }
-                if (pressed & BTN_X) != 0 {
-                    crate::touch_win::set_cursor_hidden(false);
+                if (pressed & BTN_X) != 0 && focused {
                     crate::touch_win::set_gamepad_input(true);
-                    move_client(hwnd, nx * w, ny * h);
-                    std::thread::sleep(Duration::from_millis(8));
+                    hover_client(hwnd, nx * w, ny * h);
+                    std::thread::sleep(Duration::from_millis(12));
                     send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
                 }
-                if (released & BTN_X) != 0 {
+                if (released & BTN_X) != 0 && focused {
                     send_mouse_flag(MOUSEEVENTF_RIGHTUP);
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(12));
                     crate::touch_win::set_gamepad_input(false);
                 }
                 if (pressed & BTN_Y) != 0 {
                     tap_key(hwnd, VK_SPACE);
+                    refresh_at = Some(std::time::Instant::now());
                 }
                 if (pressed & BTN_B) != 0 {
-                    // Console standard: B = Smart Back (finds Close/Cancel/Back/Home UI button and clicks it;
-                    // falls back to RMB cancel/unzoom in match — NEVER opens Options menu!)
+                    // «Назад»: кнопка Закрыть/Отмена/Назад, если есть; иначе правый клик (отмена в матче)
                     let seq = crate::focus_ui::request_smart_back();
-                    let mut clicked_back = false;
-                    for _ in 0..7 {
-                        std::thread::sleep(Duration::from_millis(4));
-                        if let Some(res) = crate::focus_ui::poll_nav_result(seq) {
-                            if let Some((bx, by, bw, bh)) = res {
-                                nx = bx;
-                                ny = by;
-                                crate::touch_win::set_focus_size(bw as i32, bh as i32);
-                                crate::touch_win::set_cursor_hidden(false);
-                                crate::touch_win::set_gamepad_input(true);
-                                move_client(hwnd, nx * w, ny * h);
-                                std::thread::sleep(Duration::from_millis(10));
-                                send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
-                                std::thread::sleep(Duration::from_millis(18));
-                                send_mouse_flag(MOUSEEVENTF_LEFTUP);
-                                std::thread::sleep(Duration::from_millis(10));
-                                crate::touch_win::set_gamepad_input(false);
-                                clicked_back = true;
-                            }
+                    let mut back = None;
+                    for _ in 0..60 {
+                        std::thread::sleep(Duration::from_millis(5));
+                        if let Some(r) = crate::focus_ui::poll_nav_result(seq) {
+                            back = r;
                             break;
                         }
                     }
-                    if !clicked_back {
-                        crate::touch_win::set_gamepad_input(true);
+                    crate::touch_win::set_gamepad_input(true);
+                    if let Some((bx, by, _, _)) = back {
+                        hover_client(hwnd, bx * w, by * h);
+                        std::thread::sleep(Duration::from_millis(12));
+                        send_mouse_flag(MOUSEEVENTF_LEFTDOWN);
+                        std::thread::sleep(Duration::from_millis(18));
+                        send_mouse_flag(MOUSEEVENTF_LEFTUP);
+                    } else {
                         send_mouse_flag(MOUSEEVENTF_RIGHTDOWN);
                         std::thread::sleep(Duration::from_millis(20));
                         send_mouse_flag(MOUSEEVENTF_RIGHTUP);
-                        std::thread::sleep(Duration::from_millis(10));
-                        crate::touch_win::set_gamepad_input(false);
                     }
+                    std::thread::sleep(Duration::from_millis(12));
+                    crate::touch_win::set_gamepad_input(false);
+                    refresh_at = Some(std::time::Instant::now());
                 }
                 if (pressed & BTN_START) != 0 {
-                    // Start (≡) = Pause / Options Menu (Esc)
                     tap_key(hwnd, VK_ESCAPE);
+                    refresh_at = Some(std::time::Instant::now());
                 }
                 if (pressed & BTN_LB) != 0 {
-                    tap_key(hwnd, 0x5A); // Z = Undo
+                    tap_key(hwnd, 0x5A); // Z — отменить
                 }
                 if (pressed & BTN_RB) != 0 {
                     send_key(hwnd, VK_SHIFT, false);
@@ -510,22 +473,26 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     tap_key(hwnd, VK_RETURN);
                     std::thread::sleep(Duration::from_millis(10));
                     send_key(hwnd, VK_SHIFT, true);
+                    refresh_at = Some(std::time::Instant::now());
                 }
                 if (pressed & BTN_BACK) != 0 {
                     on_toggle_orig();
                 }
 
-                // Right Stick Y or LT/RT = Mouse Wheel scroll (Collection / Deck Builder / Store)
+                // правый стик по вертикали или триггеры — колесо (коллекция, колоды, магазин)
                 let ry = stick_axis(g.thumb_ry);
                 if wheel_cd > 0 {
                     wheel_cd -= 1;
-                } else if g.right_trigger > 80 || ry > 0.25 {
-                    send_wheel(120);
+                } else if g.right_trigger > 80 || ry > 0.25 || g.left_trigger > 80 || ry < -0.25 {
+                    let up = g.right_trigger > 80 || ry > 0.25;
+                    if focused {
+                        hover_client(hwnd, nx * w, ny * h);
+                    }
+                    send_wheel(if up { 120 } else { -120 });
                     wheel_cd = 6;
-                } else if g.left_trigger > 80 || ry < -0.25 {
-                    send_wheel(-120);
-                    wheel_cd = 6;
+                    refresh_at = Some(std::time::Instant::now());
                 }
+                let _ = prev_arrows;
             }
         });
 }

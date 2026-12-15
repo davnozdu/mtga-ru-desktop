@@ -20,6 +20,8 @@ pub const DIR_UP: u8 = 1;
 pub const DIR_DOWN: u8 = 2;
 pub const DIR_LEFT: u8 = 3;
 pub const DIR_RIGHT: u8 = 4;
+/// Без направления: выделить цель, ближайшую к текущей точке (первое нажатие, обновление экрана).
+pub const DIR_NEAREST: u8 = 5;
 
 static NAV_DIR: AtomicU8 = AtomicU8::new(0);
 static BACK_REQ: AtomicBool = AtomicBool::new(false);
@@ -116,6 +118,51 @@ struct UiState {
     frame_visible: bool,
     frame_init_tried: bool,
     logged_first_nav: bool,
+    rc: Option<RaycastApi>,
+    logged_scan: u8,
+}
+
+/// EventSystem.RaycastAll по сетке точек: то, что реально получило бы нажатие (UI и 3D).
+struct RaycastApi {
+    m_es_current: *mut MonoMethod,
+    m_raycast_all: *mut MonoMethod,
+    cls_ped: *mut MonoClass,
+    m_ped_ctor: *mut MonoMethod,
+    m_ped_set_position: *mut MonoMethod,
+    cls_list: *mut MonoClass,
+    m_list_ctor: *mut MonoMethod,
+    m_list_clear: *mut MonoMethod,
+    off_items: usize,
+    off_size: usize,
+    m_go_get_transform: *mut MonoMethod,
+    m_go_get_components: *mut MonoMethod,
+    m_tr_get_parent: *mut MonoMethod,
+    m_comp_get_go: *mut MonoMethod,
+    cls_i_click: *mut MonoClass,
+    cls_i_down: *mut MonoClass,
+    type_monobehaviour: *mut MonoObject,
+    h_ped: usize,
+    h_list: usize,
+    h_es: usize,
+}
+
+/// Цель навигации в пикселях Unity (начало координат — левый нижний угол).
+#[derive(Clone, Copy)]
+struct Target {
+    key: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    sx: f32,
+    sy: f32,
+    n: u32,
+}
+
+impl Target {
+    fn center(&self) -> (f32, f32) {
+        (self.sx / self.n as f32, self.sy / self.n as f32)
+    }
 }
 
 /// Request main-thread directional UI button scan. Returns previous sequence number.
@@ -375,6 +422,8 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         return false;
     }
 
+    let rc = build_raycast_api(mono, cls_es, cls_go, cls_tr, cls_comp, log);
+
     let st = UiState {
         mono,
         m_all_selectables,
@@ -417,6 +466,8 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         frame_visible: false,
         frame_init_tried: false,
         logged_first_nav: false,
+        rc,
+        logged_scan: 0,
     };
 
     let fn_ptr = (mono.compile_method)(m_es_update);
@@ -436,7 +487,11 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
             }
             DETOUR_ES_UPDATE = Some(d);
             INSTALLED.store(true, Ordering::Release);
-            log("фокус-рамка Unity (Selectable + золотая рамка): подключена");
+            log(if STATE.as_ref().map(|s| s.rc.is_some()).unwrap_or(false) {
+                "фокус-навигация: подключена (рейкаст по экрану + золотая рамка, без курсора)"
+            } else {
+                "фокус-навигация: подключена в упрощённом режиме (только Selectable)"
+            });
             true
         }
         Err(e) => {
@@ -481,7 +536,8 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     } else if dir != 0 {
         let cur_nx = f32::from_bits(CUR_NX_BITS.load(Ordering::Relaxed));
         let cur_ny = f32::from_bits(CUR_NY_BITS.load(Ordering::Relaxed));
-        if let Some((nx, ny, _ux0, _uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
+        if let Some((nx, ny, ux0, uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
+            st.draw_frame(ux0, uy0, uw, uh);
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
             RES_W_BITS.store(uw.to_bits(), Ordering::Relaxed);
@@ -697,11 +753,213 @@ impl UiState {
         self.set_bar(3, x + w - t, y, t, h);
     }
 
+    unsafe fn name_of(&self, obj: *mut MonoObject) -> String {
+        if obj.is_null() || self.m_obj_get_name.is_null() {
+            return "?".into();
+        }
+        let n = self.mono.invoke_no_args(self.m_obj_get_name, obj);
+        if n.is_null() {
+            return "?".into();
+        }
+        String::from_utf16_lossy(self.mono.str_slice(n)).chars().take(40).collect()
+    }
+
+    /// GameObject с обработчиком нажатия: сам объект или ближайший предок (до 10 уровней).
+    unsafe fn click_handler(&self, rc: &RaycastApi, go: *mut MonoObject) -> *mut MonoObject {
+        let Some(assignable) = self.mono.class_is_assignable_from else { return core::ptr::null_mut() };
+        let (Some(arr_len), Some(arr_addr)) = (self.mono.array_length, self.mono.array_addr_with_size) else {
+            return core::ptr::null_mut();
+        };
+        let mut cur = go;
+        for _ in 0..10 {
+            if !self.unity_alive(cur) {
+                return core::ptr::null_mut();
+            }
+            let mut args = [rc.type_monobehaviour as *mut c_void];
+            let comps = invoke_args(self.mono, rc.m_go_get_components, cur, &mut args);
+            if !comps.is_null() {
+                let n = arr_len(comps).min(64);
+                for i in 0..n {
+                    let slot = arr_addr(comps, core::mem::size_of::<*mut MonoObject>() as i32, i) as *const *mut MonoObject;
+                    let c = if slot.is_null() { core::ptr::null_mut() } else { *slot };
+                    if c.is_null() {
+                        continue;
+                    }
+                    let cls = (self.mono.object_get_class)(c);
+                    if (!rc.cls_i_click.is_null() && assignable(rc.cls_i_click, cls) != 0)
+                        || (!rc.cls_i_down.is_null() && assignable(rc.cls_i_down, cls) != 0)
+                    {
+                        // компонент может быть выключен — тогда нажатие до него не дойдёт
+                        if unbox_bool(self.mono, self.mono.invoke_no_args(self.m_is_active_enabled, c)) {
+                            return cur;
+                        }
+                    }
+                }
+            }
+            let tr = self.mono.invoke_no_args(rc.m_go_get_transform, cur);
+            if tr.is_null() {
+                return core::ptr::null_mut();
+            }
+            let parent = self.mono.invoke_no_args(rc.m_tr_get_parent, tr);
+            if !self.unity_alive(parent) {
+                return core::ptr::null_mut();
+            }
+            cur = self.mono.invoke_no_args(rc.m_comp_get_go, parent);
+        }
+        core::ptr::null_mut()
+    }
+
+    /// Прощупывает экран сеткой точек и собирает цели — объекты, которые получили бы нажатие.
+    unsafe fn scan_targets(&mut self, sw: f32, sh: f32) -> Vec<Target> {
+        let mut out: Vec<Target> = Vec::new();
+        let Some(rc) = self.rc.as_mut() else { return out };
+        let mono = self.mono;
+        let (Some(obj_new), Some(arr_addr)) = (mono.object_new, mono.array_addr_with_size) else { return out };
+        let dom = mono.domain();
+        if dom.is_null() {
+            return out;
+        }
+        // EventSystem.current меняется при смене сцены — берём каждый раз
+        let es = mono.invoke_no_args(rc.m_es_current, core::ptr::null_mut());
+        if es.is_null() {
+            return out;
+        }
+        let es_changed = rc.h_es == 0 || (mono.gchandle_get_target)(rc.h_es) != es;
+        if es_changed {
+            if rc.h_es != 0 {
+                (mono.gchandle_free)(rc.h_es);
+            }
+            rc.h_es = (mono.gchandle_new)(es, 0);
+            if rc.h_ped != 0 {
+                (mono.gchandle_free)(rc.h_ped);
+                rc.h_ped = 0;
+            }
+        }
+        let mut ped = if rc.h_ped != 0 { (mono.gchandle_get_target)(rc.h_ped) } else { core::ptr::null_mut() };
+        if ped.is_null() {
+            ped = obj_new(dom, rc.cls_ped);
+            if ped.is_null() {
+                return out;
+            }
+            let mut a = [es as *mut c_void];
+            invoke_args(mono, rc.m_ped_ctor, ped, &mut a);
+            rc.h_ped = (mono.gchandle_new)(ped, 0);
+        }
+        let mut list = if rc.h_list != 0 { (mono.gchandle_get_target)(rc.h_list) } else { core::ptr::null_mut() };
+        if list.is_null() {
+            list = obj_new(dom, rc.cls_list);
+            if list.is_null() {
+                return out;
+            }
+            invoke_args(mono, rc.m_list_ctor, list, &mut []);
+            rc.h_list = (mono.gchandle_new)(list, 0);
+        }
+        let rc = self.rc.as_ref().unwrap();
+
+        let step = (sw.max(sh) / 52.0).max(16.0);
+        let cols = (sw / step) as i32;
+        let rows = (sh / step) as i32;
+        let mut cache: Vec<(usize, usize)> = Vec::with_capacity(256); // hit GO -> handler GO
+        for r in 0..rows {
+            for c in 0..cols {
+                let px = (c as f32 + 0.5) * step;
+                let py = (r as f32 + 0.5) * step;
+                let mut pos = Vec2 { x: px, y: py };
+                let mut pa = [&mut pos as *mut Vec2 as *mut c_void];
+                invoke_args(mono, rc.m_ped_set_position, ped, &mut pa);
+                invoke_args(mono, rc.m_list_clear, list, &mut []);
+                let mut ra = [ped as *mut c_void, list as *mut c_void];
+                invoke_args(mono, rc.m_raycast_all, es, &mut ra);
+                let size = *((list as *const u8).add(rc.off_size) as *const i32);
+                if size <= 0 {
+                    continue;
+                }
+                let items = *((list as *const u8).add(rc.off_items) as *const *mut MonoObject);
+                if items.is_null() {
+                    continue;
+                }
+                // RaycastResult[0].m_GameObject — первое поле структуры, результаты уже по приоритету
+                let hit = *(arr_addr(items, 1, 0) as *const *mut MonoObject);
+                if hit.is_null() {
+                    continue;
+                }
+                let key = hit as usize;
+                let handler = match cache.iter().find(|(k, _)| *k == key) {
+                    Some((_, h)) => *h,
+                    None => {
+                        let h = self.click_handler(rc, hit) as usize;
+                        cache.push((key, h));
+                        h
+                    }
+                };
+                if handler == 0 {
+                    continue;
+                }
+                if let Some(t) = out.iter_mut().find(|t| t.key == handler) {
+                    t.x0 = t.x0.min(px);
+                    t.x1 = t.x1.max(px);
+                    t.y0 = t.y0.min(py);
+                    t.y1 = t.y1.max(py);
+                    t.sx += px;
+                    t.sy += py;
+                    t.n += 1;
+                } else {
+                    out.push(Target { key: handler, x0: px, y0: py, x1: px, y1: py, sx: px, sy: py, n: 1 });
+                }
+            }
+        }
+        let half = step * 0.5;
+        let area = sw * sh;
+        out.retain(|t| {
+            // «поймать клик где угодно»-подложки (закрыть всплывающее окно) — не цель
+            let w = t.x1 - t.x0 + step;
+            let h = t.y1 - t.y0 + step;
+            w * h < area * 0.45
+        });
+        for t in out.iter_mut() {
+            t.x0 -= half;
+            t.y0 -= half;
+            t.x1 += half;
+            t.y1 += half;
+        }
+        out
+    }
+
     /// Scans active interactable `UnityEngine.UI.Selectable` elements and finds best neighbor in `dir`.
     /// Returns `(win_nx, win_ny, unity_x0, unity_y0, unity_w, unity_h)`.
     unsafe fn navigate(&mut self, dir: u8, cur_nx: f32, cur_ny: f32) -> Option<(f32, f32, f32, f32, f32, f32)> {
         let (sw, sh) = self.screen_size();
         if sw < 64.0 || sh < 64.0 {
+            return None;
+        }
+        if self.rc.is_some() {
+            let t0 = std::time::Instant::now();
+            let targets = self.scan_targets(sw, sh);
+            let ms = t0.elapsed().as_millis();
+            let res = pick_target(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh);
+            if self.logged_scan < 3 {
+                self.logged_scan += 1;
+                if let Some(log) = LOG_FN {
+                    let mut names = String::new();
+                    for t in targets.iter().take(40) {
+                        let (cx, cy) = t.center();
+                        names += &format!(" [{} @{:.0},{:.0}]", self.name_of(t.key as *mut MonoObject), cx, sh - cy);
+                    }
+                    log(&format!("фокус-навигация: скан {}x{} за {} мс, целей {}:{}", sw, sh, ms, targets.len(), names));
+                }
+            }
+            if let Some(t) = res {
+                let (cx, cy) = t.center();
+                let pad = 2.0;
+                return Some((
+                    (cx / sw).clamp(0.0, 1.0),
+                    (1.0 - cy / sh).clamp(0.0, 1.0),
+                    t.x0 - pad,
+                    t.y0 - pad,
+                    t.x1 - t.x0 + pad * 2.0,
+                    t.y1 - t.y0 + pad * 2.0,
+                ));
+            }
             return None;
         }
         let corners_arr = self.ensure_corners_array();
@@ -937,4 +1195,159 @@ impl UiState {
 
         best
     }
+}
+
+
+/// Выбор цели: в направлении `dir` от точки (cx, cy) (пиксели Unity) или ближайшая к ней.
+fn pick_target(ts: &[Target], dir: u8, cx: f32, cy: f32, sw: f32, sh: f32) -> Option<Target> {
+    let diag = (sw * sw + sh * sh).sqrt();
+    let mut best: Option<(f32, Target)> = None;
+    for t in ts {
+        let (tx, ty) = t.center();
+        let dx = (tx - cx) / diag;
+        let dy = (ty - cy) / diag; // вверх — положительное (ось Unity)
+        // уже выделенная цель (точка внутри неё) — не сосед
+        let inside = cx >= t.x0 && cx <= t.x1 && cy >= t.y0 && cy <= t.y1;
+        let score = match dir {
+            DIR_NEAREST => (dx * dx + dy * dy).sqrt(),
+            _ => {
+                if inside {
+                    continue;
+                }
+                let (primary, secondary) = match dir {
+                    DIR_UP => (dy, dx.abs()),
+                    DIR_DOWN => (-dy, dx.abs()),
+                    DIR_LEFT => (-dx, dy.abs()),
+                    DIR_RIGHT => (dx, dy.abs()),
+                    _ => continue,
+                };
+                if primary <= 0.004 {
+                    continue;
+                }
+                // конус направления: сосед по оси ближе, чем далёкий по диагонали
+                if secondary > primary * 2.2 {
+                    continue;
+                }
+                primary + secondary * 2.0
+            }
+        };
+        if best.map(|(b, _)| score < b).unwrap_or(true) {
+            best = Some((score, *t));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+/// Находит RaycastAll, PointerEventData, List<RaycastResult> и интерфейсы обработчиков нажатия.
+unsafe fn build_raycast_api(
+    mono: &'static MonoApi,
+    cls_es: *mut MonoClass,
+    cls_go: *mut MonoClass,
+    cls_tr: *mut MonoClass,
+    cls_comp: *mut MonoClass,
+    log: fn(&str),
+) -> Option<RaycastApi> {
+    let (Some(from_type), Some(_), Some(get_ty), Some(ty_obj)) = (
+        mono.class_from_mono_type,
+        mono.class_is_assignable_from,
+        mono.class_get_type,
+        mono.type_get_object,
+    ) else {
+        log("фокус-навигация: нет mono_class_from_mono_type / is_assignable_from — рейкаст выключен");
+        return None;
+    };
+    let es_ns = CStr::from_bytes_with_nul_unchecked(b"UnityEngine.EventSystems\0");
+    let m_raycast_all = find_method(mono, cls_es, b"RaycastAll\0", 2);
+    let m_es_current = find_method(mono, cls_es, b"get_current\0", 0);
+    let cls_ped = mono.find_class(es_ns, CStr::from_bytes_with_nul_unchecked(b"PointerEventData\0"));
+    if m_raycast_all.is_null() || m_es_current.is_null() || cls_ped.is_null() {
+        log("фокус-навигация: нет EventSystem.RaycastAll / PointerEventData");
+        return None;
+    }
+    // второй параметр RaycastAll — List<RaycastResult>: берём класс прямо из сигнатуры
+    let sig = (mono.method_signature)(m_raycast_all);
+    let mut it: *mut c_void = core::ptr::null_mut();
+    let _p0 = (mono.signature_get_params)(sig, &mut it);
+    let p1 = (mono.signature_get_params)(sig, &mut it);
+    let cls_list = if p1.is_null() { core::ptr::null_mut() } else { from_type(p1) };
+    let m_list_ctor = find_method(mono, cls_list, b".ctor\0", 0);
+    let m_list_clear = find_method(mono, cls_list, b"Clear\0", 0);
+    let off_items = mono.field_offset(cls_list, CStr::from_bytes_with_nul_unchecked(b"_items\0"));
+    let off_size = mono.field_offset(cls_list, CStr::from_bytes_with_nul_unchecked(b"_size\0"));
+    let (Some(off_items), Some(off_size)) = (off_items, off_size) else {
+        log("фокус-навигация: не разобран List<RaycastResult>");
+        return None;
+    };
+    if m_list_ctor.is_null() || m_list_clear.is_null() {
+        log("фокус-навигация: нет List<RaycastResult>.ctor/Clear");
+        return None;
+    }
+    // GameObject.GetComponents(Type) — перегрузка с System.Type (не generic List<T>)
+    let mut m_go_get_components = core::ptr::null_mut();
+    let mut iter: *mut c_void = core::ptr::null_mut();
+    loop {
+        let m = (mono.class_get_methods)(cls_go, &mut iter);
+        if m.is_null() {
+            break;
+        }
+        let nm = (mono.method_get_name)(m);
+        if nm.is_null() || CStr::from_ptr(nm).to_bytes() != b"GetComponents" {
+            continue;
+        }
+        let sg = (mono.method_signature)(m);
+        if sg.is_null() || (mono.signature_get_param_count)(sg) != 1 {
+            continue;
+        }
+        let mut pit: *mut c_void = core::ptr::null_mut();
+        let p = (mono.signature_get_params)(sg, &mut pit);
+        if !p.is_null() && (mono.type_get_type)(p) == 0x12 {
+            m_go_get_components = m;
+            break;
+        }
+    }
+    let cls_mb = mono.find_class(
+        CStr::from_bytes_with_nul_unchecked(b"UnityEngine\0"),
+        CStr::from_bytes_with_nul_unchecked(b"MonoBehaviour\0"),
+    );
+    let dom = mono.domain();
+    let type_mb = if cls_mb.is_null() || dom.is_null() { core::ptr::null_mut() } else { ty_obj(dom, get_ty(cls_mb)) };
+    let cls_i_click = mono.find_class(es_ns, CStr::from_bytes_with_nul_unchecked(b"IPointerClickHandler\0"));
+    let cls_i_down = mono.find_class(es_ns, CStr::from_bytes_with_nul_unchecked(b"IPointerDownHandler\0"));
+    let api = RaycastApi {
+        m_es_current,
+        m_raycast_all,
+        cls_ped,
+        m_ped_ctor: find_method(mono, cls_ped, b".ctor\0", 1),
+        m_ped_set_position: find_method(mono, cls_ped, b"set_position\0", 1),
+        cls_list,
+        m_list_ctor,
+        m_list_clear,
+        off_items,
+        off_size,
+        m_go_get_transform: find_method(mono, cls_go, b"get_transform\0", 0),
+        m_go_get_components,
+        m_tr_get_parent: find_method(mono, cls_tr, b"get_parent\0", 0),
+        m_comp_get_go: find_method(mono, cls_comp, b"get_gameObject\0", 0),
+        cls_i_click,
+        cls_i_down,
+        type_monobehaviour: type_mb,
+        h_ped: 0,
+        h_list: 0,
+        h_es: 0,
+    };
+    if api.m_ped_ctor.is_null()
+        || api.m_ped_set_position.is_null()
+        || api.m_go_get_transform.is_null()
+        || api.m_go_get_components.is_null()
+        || api.m_tr_get_parent.is_null()
+        || api.m_comp_get_go.is_null()
+        || type_mb.is_null()
+        || (cls_i_click.is_null() && cls_i_down.is_null())
+    {
+        log("фокус-навигация: не найдены методы GameObject/Transform/PointerEventData");
+        return None;
+    }
+    // тип MonoBehaviour держим, чтобы GC его не собрал
+    (mono.gchandle_new)(type_mb, 0);
+    Some(api)
 }

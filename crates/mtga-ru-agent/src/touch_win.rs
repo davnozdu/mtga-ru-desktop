@@ -228,7 +228,9 @@ unsafe extern "system" fn touch_wndproc(
                 return 0;
             }
             let res = CallWindowProcW(Some(orig), hwnd, msg, wparam, lparam);
-            if HIDE_CURSOR.load(Ordering::Relaxed) {
+            // после касания уводим «невидимый курсор», чтобы не оставалась подсветка;
+            // после нажатия с геймпада — нет: выделенная карта должна остаться подсвеченной
+            if HIDE_CURSOR.load(Ordering::Relaxed) && !GAMEPAD_INPUT.load(Ordering::Acquire) {
                 PostMessageW(hwnd, WM_MOUSEMOVE, 0, make_lparam(0, 0));
             }
             return res;

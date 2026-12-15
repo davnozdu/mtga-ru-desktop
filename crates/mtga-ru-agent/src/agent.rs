@@ -1042,7 +1042,8 @@ fn run_agent() -> Result<(), String> {
             SHOW_ORIG.store(next, Ordering::Release);
             ORIG_DIRTY.store(true, Ordering::Release);
         }
-        if touch_mode {
+        // геймпад работает без курсора: скрывает его тот же перехват окна, что и тач-режим
+        if touch_mode || gamepad_mode {
             let info = unsafe { crate::touch_win::install_touch_mode(flip_orig_from_input, log_line) };
             log_line(&format!("тач-режим (iPad): {}", info));
         }
