@@ -9,7 +9,7 @@ use mtga_ru_core::{packs::PackStore, patcher, updater, APP_VERSION};
 
 fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let _ = Command::new("/usr/bin/open").arg(url).spawn();
     #[cfg(target_os = "windows")]
     let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -195,6 +195,22 @@ fn main() {
     }
 
     let url = format!("http://127.0.0.1:{}", port);
+    // уже запущено (повторный запуск из Dock/Finder) — просто открываем интерфейс
+    if !server_only {
+        if let Ok(mut c) = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::time::Duration::from_millis(300),
+        ) {
+            use std::io::{Read, Write};
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+            let _ = c.write_all(b"GET /favicon.png HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+            let mut buf = [0u8; 16];
+            if c.read(&mut buf).map(|n| buf[..n].starts_with(b"HTTP/")).unwrap_or(false) {
+                open_browser(&url);
+                return;
+            }
+        }
+    }
     if !server_only {
         let open_url = url.clone();
         std::thread::spawn(move || {
