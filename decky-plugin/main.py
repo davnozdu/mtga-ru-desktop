@@ -48,6 +48,36 @@ class Plugin:
         self.proc: Optional[subprocess.Popen] = None
         self._js_stop = threading.Event()
         self._js_thread: Optional[threading.Thread] = None
+        self._overlay: Optional[subprocess.Popen] = None
+        self._overlay_stop = threading.Event()
+
+    def _start_focus_overlay(self) -> None:
+        """Золотая рамка фокуса геймпада — отдельный слой gamescope поверх игры (см. mtga_focus_overlay.py)."""
+        script = self.plugin_dir / "mtga_focus_overlay.py"
+        if not script.is_file():
+            return
+        home = Path(getattr(decky, "DECKY_USER_HOME", str(Path.home())))
+        focus = home / ".local/share/Steam/steamapps/common/MTGA/mtga_ru/focus.bin"
+        self._overlay_stop.clear()
+
+        def keeper() -> None:
+            # слой нужен только пока идёт игра; если упал — перезапускаем, но не чаще раза в 5 с
+            while not self._overlay_stop.is_set():
+                if self._overlay is None or self._overlay.poll() is not None:
+                    env = os.environ.copy()
+                    env.setdefault("DISPLAY", ":0")
+                    try:
+                        self._overlay = subprocess.Popen(
+                            ["python3", str(script), str(focus)],
+                            env=env,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        decky.logger.error(f"focus overlay: {e}")
+                self._overlay_stop.wait(5.0)
+
+        threading.Thread(target=keeper, name="mtga-ru-focus-overlay", daemon=True).start()
 
     def _start_gamepad_bridge(self) -> None:
         if self._js_thread and self._js_thread.is_alive():
@@ -215,9 +245,13 @@ class Plugin:
         decky.logger.info("MTGA RU Native Decky plugin starting")
         self._ensure_server()
         self._start_gamepad_bridge()
+        self._start_focus_overlay()
 
     async def _unload(self) -> None:
         self._js_stop.set()
+        self._overlay_stop.set()
+        if self._overlay and self._overlay.poll() is None:
+            self._overlay.terminate()
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:

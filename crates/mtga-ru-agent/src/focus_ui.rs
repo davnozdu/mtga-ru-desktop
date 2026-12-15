@@ -120,6 +120,9 @@ struct UiState {
     logged_first_nav: bool,
     rc: Option<RaycastApi>,
     logged_scan: u8,
+    targets: Vec<Target>,
+    scan_at: Option<std::time::Instant>,
+    scan_size: (f32, f32),
 }
 
 /// EventSystem.RaycastAll по сетке точек: то, что реально получило бы нажатие (UI и 3D).
@@ -156,7 +159,7 @@ struct ScanDbg {
 }
 
 /// Цель навигации в пикселях Unity (начало координат — левый нижний угол).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Target {
     key: usize,
     x0: f32,
@@ -227,7 +230,30 @@ pub fn set_fallback_box(nx: f32, ny: f32, w_norm: f32, h_norm: f32) {
 }
 
 /// Hide the golden focus frame immediately (called when touching the screen in Touch Mode).
+/// Рамку рисует отдельный слой поверх игры (SteamOS: mtga_focus_overlay.py через gamescope):
+/// агент лишь пишет прямоугольник цели в `mtga_ru/focus.bin` — `<IIffff` seq, visible, x, y, w, h
+/// (доли окна, начало — левый верхний угол). Внутри Unity ничего не создаётся.
+fn write_focus(visible: bool, x: f32, y: f32, w: f32, h: f32) {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let Some(path) = PATH
+        .get_or_init(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("mtga_ru").join("focus.bin"))))
+        .as_ref()
+    else {
+        return;
+    };
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let mut b = [0u8; 24];
+    b[0..4].copy_from_slice(&seq.to_le_bytes());
+    b[4..8].copy_from_slice(&(visible as u32).to_le_bytes());
+    for (i, v) in [x, y, w, h].iter().enumerate() {
+        b[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let _ = std::fs::write(path, b);
+}
+
 pub fn hide_frame() {
+    write_focus(false, 0.0, 0.0, 0.0, 0.0);
     if INSTALLED.load(Ordering::Acquire) {
         FALLBACK_DIRTY.store(false, Ordering::Relaxed);
         HIDE_REQ.store(true, Ordering::Release);
@@ -477,6 +503,9 @@ pub unsafe fn install(mono: &'static MonoApi, log: fn(&str)) -> bool {
         logged_first_nav: false,
         rc,
         logged_scan: 0,
+        targets: Vec::new(),
+        scan_at: None,
+        scan_size: (0.0, 0.0),
     };
 
     let fn_ptr = (mono.compile_method)(m_es_update);
@@ -526,7 +555,6 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
     let Some(st) = STATE.as_mut() else { return };
 
     if hide {
-        st.set_frame_visible(false);
         return;
     }
 
@@ -546,7 +574,10 @@ unsafe extern "C" fn hook_es_update(this: *mut MonoObject) {
         let cur_nx = f32::from_bits(CUR_NX_BITS.load(Ordering::Relaxed));
         let cur_ny = f32::from_bits(CUR_NY_BITS.load(Ordering::Relaxed));
         if let Some((nx, ny, ux0, uy0, uw, uh)) = st.navigate(dir, cur_nx, cur_ny) {
-            st.draw_frame(ux0, uy0, uw, uh);
+            let (sw, sh) = st.screen_size();
+            if sw > 1.0 && sh > 1.0 {
+                write_focus(true, ux0 / sw, 1.0 - (uy0 + uh) / sh, uw / sw, uh / sh);
+            }
             RES_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
             RES_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
             RES_W_BITS.store(uw.to_bits(), Ordering::Relaxed);
@@ -891,6 +922,86 @@ impl UiState {
         core::ptr::null_mut()
     }
 
+    /// Обработчик нажатия под точкой (пиксели Unity) — 0, если там ничего нажимаемого.
+    unsafe fn hit_handler(&self, px: f32, py: f32, cache: &mut Vec<(usize, usize)>) -> usize {
+        let Some(rc) = self.rc.as_ref() else { return 0 };
+        let mono = self.mono;
+        let Some(arr_addr) = mono.array_addr_with_size else { return 0 };
+        if rc.h_es == 0 || rc.h_ped == 0 || rc.h_list == 0 {
+            return 0;
+        }
+        let es = (mono.gchandle_get_target)(rc.h_es);
+        let ped = (mono.gchandle_get_target)(rc.h_ped);
+        let list = (mono.gchandle_get_target)(rc.h_list);
+        if es.is_null() || ped.is_null() || list.is_null() {
+            return 0;
+        }
+        let mut pos = Vec2 { x: px, y: py };
+        let mut pa = [&mut pos as *mut Vec2 as *mut c_void];
+        invoke_args(mono, rc.m_ped_set_position, ped, &mut pa);
+        invoke_args(mono, rc.m_list_clear, list, &mut []);
+        let mut ra = [ped as *mut c_void, list as *mut c_void];
+        let mut exc: *mut MonoObject = core::ptr::null_mut();
+        (mono.runtime_invoke)(rc.m_raycast_all, es, ra.as_mut_ptr(), &mut exc);
+        if !exc.is_null() || *((list as *const u8).add(rc.off_size) as *const i32) <= 0 {
+            return 0;
+        }
+        let items = *((list as *const u8).add(rc.off_items) as *const *mut MonoObject);
+        if items.is_null() {
+            return 0;
+        }
+        let hit = *(arr_addr(items, 1, 0) as *const *mut MonoObject);
+        if hit.is_null() {
+            return 0;
+        }
+        let key = hit as usize;
+        if let Some((_, h)) = cache.iter().find(|(k, _)| *k == key) {
+            return *h;
+        }
+        let h = self.click_handler(rc, hit) as usize;
+        cache.push((key, h));
+        h
+    }
+
+    /// Уточняет края цели: двоичный поиск границы по осям через центр (≈24 рейкаста, < 2 мс),
+    /// чтобы рамка повторяла кнопку/карту, а не клетки сетки.
+    unsafe fn refine_edges(&self, t: &mut Target, sw: f32, sh: f32) {
+        let (cx, cy) = t.center();
+        let mut cache: Vec<(usize, usize)> = Vec::with_capacity(16);
+        if self.hit_handler(cx, cy, &mut cache) != t.key {
+            return; // центр перекрыт — оставляем рамку по сетке
+        }
+        let span = (sw.max(sh) / 52.0).max(16.0) * 1.5;
+        // (направление x, направление y, текущая граница)
+        let mut edges = [(-1.0f32, 0.0f32, t.x0), (1.0, 0.0, t.x1), (0.0, -1.0, t.y0), (0.0, 1.0, t.y1)];
+        for e in edges.iter_mut() {
+            let (dx, dy, cur) = *e;
+            // внутри — центр, снаружи — текущая граница + запас
+            let start = if dx != 0.0 { cx } else { cy };
+            let mut inside = start;
+            let mut outside = cur + (dx + dy) * span;
+            let limit = if dx != 0.0 { sw } else { sh };
+            outside = outside.clamp(0.0, limit);
+            for _ in 0..6 {
+                let mid = (inside + outside) * 0.5;
+                let (px, py) = if dx != 0.0 { (mid, cy) } else { (cx, mid) };
+                if self.hit_handler(px, py, &mut cache) == t.key {
+                    inside = mid;
+                } else {
+                    outside = mid;
+                }
+            }
+            e.2 = inside;
+        }
+        let (x0, x1, y0, y1) = (edges[0].2, edges[1].2, edges[2].2, edges[3].2);
+        if x1 - x0 > 8.0 && y1 - y0 > 8.0 {
+            t.x0 = x0;
+            t.x1 = x1;
+            t.y0 = y0;
+            t.y1 = y1;
+        }
+    }
+
     /// Прощупывает экран сеткой точек и собирает цели — объекты, которые получили бы нажатие.
     unsafe fn scan_targets(&mut self, sw: f32, sh: f32) -> Vec<Target> {
         let mut out: Vec<Target> = Vec::new();
@@ -1035,10 +1146,23 @@ impl UiState {
         }
         if self.rc.is_some() {
             let t0 = std::time::Instant::now();
-            let targets = self.scan_targets(sw, sh);
+            // экран между нажатиями крестовины обычно тот же — берём цели из кэша (мгновенный переход);
+            // «ближайшая» (после нажатия A/B, смены экрана) всегда пересканирует
+            let fresh = dir != DIR_NEAREST
+                && self.scan_at.map(|t| t.elapsed() < std::time::Duration::from_millis(1500)).unwrap_or(false)
+                && self.scan_size == (sw, sh);
+            let targets = if fresh {
+                self.targets.clone()
+            } else {
+                let t = self.scan_targets(sw, sh);
+                self.targets = t.clone();
+                self.scan_at = Some(std::time::Instant::now());
+                self.scan_size = (sw, sh);
+                t
+            };
             let ms = t0.elapsed().as_millis();
             let res = pick_target(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh);
-            if self.logged_scan < 3 {
+            if !fresh && self.logged_scan < 3 {
                 self.logged_scan += 1;
                 if let Some(log) = LOG_FN {
                     let mut names = String::new();
@@ -1049,7 +1173,8 @@ impl UiState {
                     log(&format!("фокус-навигация: скан {}x{} за {} мс, целей {}:{}", sw, sh, ms, targets.len(), names));
                 }
             }
-            if let Some(t) = res {
+            if let Some(mut t) = res {
+                self.refine_edges(&mut t, sw, sh);
                 let (cx, cy) = t.center();
                 let pad = 2.0;
                 return Some((

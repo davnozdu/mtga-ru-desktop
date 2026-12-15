@@ -65,7 +65,7 @@ jobs:
       - name: Package mtga-ru-steamos-decky.zip
         run: |
           mkdir -p dist stage/mtga-ru-decky/bin stage/mtga-ru-decky/dist
-          cp decky-plugin/plugin.json decky-plugin/package.json decky-plugin/main.py stage/mtga-ru-decky/
+          cp decky-plugin/plugin.json decky-plugin/package.json decky-plugin/main.py decky-plugin/mtga_focus_overlay.py stage/mtga-ru-decky/
           cp decky-plugin/bin/winhttp.dll decky-plugin/bin/mtga-ru stage/mtga-ru-decky/bin/
           cp -r decky-plugin/dist/* stage/mtga-ru-decky/dist/
           (cd stage && zip -qr ../dist/mtga-ru-steamos-decky.zip mtga-ru-decky)
