@@ -146,6 +146,15 @@ struct RaycastApi {
     h_es: usize,
 }
 
+#[derive(Default)]
+struct ScanDbg {
+    want: bool,
+    hits: u32,
+    exc: u32,
+    seen: Vec<usize>,
+    nohandler: Vec<String>,
+}
+
 /// Цель навигации в пикселях Unity (начало координат — левый нижний угол).
 #[derive(Clone, Copy)]
 struct Target {
@@ -753,6 +762,52 @@ impl UiState {
         self.set_bar(3, x + w - t, y, t, h);
     }
 
+    /// «имя: Класс1,Класс2 <- родитель: …» — для диагностики целей без обработчика.
+    unsafe fn describe(&self, rc: &RaycastApi, go: *mut MonoObject) -> String {
+        let mut out = String::new();
+        let mut cur = go;
+        for lvl in 0..3 {
+            if !self.unity_alive(cur) {
+                break;
+            }
+            if lvl > 0 {
+                out += " <- ";
+            }
+            out += &self.name_of(cur);
+            let mut args = [rc.type_monobehaviour as *mut c_void];
+            let comps = invoke_args(self.mono, rc.m_go_get_components, cur, &mut args);
+            if let (false, Some(arr_len), Some(arr_addr), Some(cname)) =
+                (comps.is_null(), self.mono.array_length, self.mono.array_addr_with_size, self.mono.class_get_name)
+            {
+                let n = arr_len(comps).min(6);
+                out += ":";
+                for i in 0..n {
+                    let c = *(arr_addr(comps, core::mem::size_of::<*mut MonoObject>() as i32, i) as *const *mut MonoObject);
+                    if c.is_null() {
+                        continue;
+                    }
+                    let nm = cname((self.mono.object_get_class)(c));
+                    if !nm.is_null() {
+                        out += &CStr::from_ptr(nm).to_string_lossy();
+                        out += ",";
+                    }
+                }
+            } else {
+                out += ":нет компонентов";
+            }
+            let tr = self.mono.invoke_no_args(rc.m_go_get_transform, cur);
+            if tr.is_null() {
+                break;
+            }
+            let parent = self.mono.invoke_no_args(rc.m_tr_get_parent, tr);
+            if !self.unity_alive(parent) {
+                break;
+            }
+            cur = self.mono.invoke_no_args(rc.m_comp_get_go, parent);
+        }
+        out
+    }
+
     unsafe fn name_of(&self, obj: *mut MonoObject) -> String {
         if obj.is_null() || self.m_obj_get_name.is_null() {
             return "?".into();
@@ -856,6 +911,7 @@ impl UiState {
         }
         let rc = self.rc.as_ref().unwrap();
 
+        let mut dbg = ScanDbg { want: self.logged_scan < 3, ..Default::default() };
         let step = (sw.max(sh) / 52.0).max(16.0);
         let cols = (sw / step) as i32;
         let rows = (sh / step) as i32;
@@ -869,11 +925,17 @@ impl UiState {
                 invoke_args(mono, rc.m_ped_set_position, ped, &mut pa);
                 invoke_args(mono, rc.m_list_clear, list, &mut []);
                 let mut ra = [ped as *mut c_void, list as *mut c_void];
-                invoke_args(mono, rc.m_raycast_all, es, &mut ra);
+                let mut exc: *mut MonoObject = core::ptr::null_mut();
+                (mono.runtime_invoke)(rc.m_raycast_all, es, ra.as_mut_ptr(), &mut exc);
+                if !exc.is_null() {
+                    dbg.exc += 1;
+                    continue;
+                }
                 let size = *((list as *const u8).add(rc.off_size) as *const i32);
                 if size <= 0 {
                     continue;
                 }
+                dbg.hits += 1;
                 let items = *((list as *const u8).add(rc.off_items) as *const *mut MonoObject);
                 if items.is_null() {
                     continue;
@@ -893,6 +955,10 @@ impl UiState {
                     }
                 };
                 if handler == 0 {
+                    if dbg.want && dbg.nohandler.len() < 10 && !dbg.seen.contains(&key) {
+                        dbg.seen.push(key);
+                        dbg.nohandler.push(self.describe(rc, hit));
+                    }
                     continue;
                 }
                 if let Some(t) = out.iter_mut().find(|t| t.key == handler) {
@@ -906,6 +972,14 @@ impl UiState {
                 } else {
                     out.push(Target { key: handler, x0: px, y0: py, x1: px, y1: py, sx: px, sy: py, n: 1 });
                 }
+            }
+        }
+        if dbg.want {
+            if let Some(log) = LOG_FN {
+                log(&format!(
+                    "фокус-навигация: точек {}x{}, попаданий {}, исключений {}, объектов {}, без обработчика: {}",
+                    cols, rows, dbg.hits, dbg.exc, cache.len(), dbg.nohandler.join(" | ")
+                ));
             }
         }
         let half = step * 0.5;
