@@ -1206,7 +1206,14 @@ impl UiState {
             let res = match dir {
                 DIR_HOME => self.pick_named(&targets, &["nav_home", "homebutton", "home_button"]),
                 DIR_MAIN => self.pick_named(&targets, MAIN_NAMES).or_else(|| pick_main_fallback(&targets, sw, sh)),
-                DIR_TOPBAR => pick_topbar(&targets, cur_nx * sw, sw, sh),
+                DIR_TOPBAR => {
+                    // в меню — верхняя панель; в матче (панели нет) — к своей руке (нижний ряд)
+                    if self.pick_named(&targets, &["nav_home", "nav_decks", "nav_profile"]).is_some() {
+                        pick_topbar(&targets, cur_nx * sw, sw, sh)
+                    } else {
+                        pick_bottom_row(&targets, cur_nx * sw, sw, sh)
+                    }
+                }
                 DIR_SHOW => pick_target(&targets, DIR_NEAREST, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh),
                 _ => pick_target(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh)
                     .or_else(|| pick_wrap(&targets, dir, cur_nx * sw, (1.0 - cur_ny) * sh, sw, sh)),
@@ -1676,4 +1683,14 @@ fn pick_wrap(ts: &[Target], dir: u8, cx: f32, cy: f32, sw: f32, sh: f32) -> Opti
         DIR_DOWN => col.max_by(|a, b| cmp(a.center().1, b.center().1)).copied(),
         _ => None,
     }
+}
+
+/// Нижний ряд экрана (рука в матче): цель из нижних 22%, ближайшая по горизонтали.
+fn pick_bottom_row(ts: &[Target], cx: f32, sw: f32, sh: f32) -> Option<Target> {
+    ts.iter()
+        .filter(|t| t.center().1 < sh * 0.22 && (t.x1 - t.x0) < sw * 0.25)
+        .min_by(|a, b| {
+            (a.center().0 - cx).abs().partial_cmp(&(b.center().0 - cx).abs()).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .copied()
 }

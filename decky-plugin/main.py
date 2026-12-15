@@ -98,6 +98,8 @@ class Plugin:
                 5: 0x0200,  # RB
                 6: 0x0020,  # Back / View
                 7: 0x0010,  # Start / Menu
+                9: 0x0040,  # L3 (нажатие левого стика)
+                10: 0x0080,  # R3 (нажатие правого стика)
             }
             seq = 0
             while not self._js_stop.is_set():

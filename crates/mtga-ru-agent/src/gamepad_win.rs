@@ -4,9 +4,12 @@
 //! (кнопки, вкладки, карты в руке и на поле): цели находит `focus_ui` рейкастом Unity.
 //! Курсор скрыт; нажатия синтезируются в центр выделенной цели.
 //!
-//! Кнопки: A — нажать (удержание — перетащить), X — рассмотреть карту (ПКМ), Y — Space,
-//! B — назад/закрыть/отмена, Start — меню (Esc), LB — Z (отменить), RB — Shift+Enter (передать ход),
-//! правый стик / триггеры — прокрутка, View — русский ↔ оригинал.
+//! Кнопки: A — нажать (разыграть карту, атаковать, выбрать цель), X — рассмотреть карту (ПКМ),
+//! Y — Space (пропустить приоритет / главная кнопка), B — назад/отмена, B дважды — на главную,
+//! LB — к верхнему меню (в матче — к руке), RB — к главной кнопке экрана,
+//! LT (держать) — Ctrl, полный контроль; RT — Shift+Enter, передать до конца хода;
+//! L3 — Shift+Ctrl, постоянный полный контроль; R3 — Z, отменить; правый стик — прокрутка;
+//! Start — меню (Esc), View — русский ↔ оригинал.
 //! Источники ввода: XInput (Windows, Proton) и мост SteamOS `mtga_ru/gamepad.bin` (плагин Decky).
 
 #![cfg(all(windows, target_arch = "x86_64"))]
@@ -23,7 +26,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
     KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_DOWN, VK_ESCAPE,
-    VK_LEFT, VK_RIGHT, VK_SPACE, VK_UP,
+    VK_CONTROL, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
@@ -57,6 +60,8 @@ const DPAD_LEFT: u16 = 0x0004;
 const DPAD_RIGHT: u16 = 0x0008;
 const BTN_START: u16 = 0x0010;
 const BTN_BACK: u16 = 0x0020;
+const BTN_L3: u16 = 0x0040;
+const BTN_R3: u16 = 0x0080;
 const BTN_LB: u16 = 0x0100;
 const BTN_RB: u16 = 0x0200;
 const BTN_A: u16 = 0x1000;
@@ -311,6 +316,8 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
             // рамка гаснет сама (слой), а следующее нажатие сначала только показывает её на месте
             let mut last_nav = std::time::Instant::now();
             let mut last_b: Option<std::time::Instant> = None;
+            let mut lt_held = false;
+            let mut rt_held = false;
             const HIDE_AFTER: Duration = Duration::from_millis(5000);
 
             loop {
@@ -537,12 +544,42 @@ pub fn spawn_gamepad(on_toggle_orig: fn(), on_log: fn(&str)) {
                     on_toggle_orig();
                 }
 
+                // Горячие клавиши матча MTGA (родные клавиши игры):
+                // LT удерживать — Ctrl: «полный контроль» на следующее действие;
+                // RT — Shift+Enter: передать приоритет до конца хода;
+                // L3 — Shift+Ctrl: включить/выключить постоянный полный контроль; R3 — Z: отменить.
+                let lt_on = g.left_trigger > 100;
+                if lt_on != lt_held {
+                    lt_held = lt_on;
+                    send_key(hwnd, VK_CONTROL, !lt_on);
+                }
+                let rt_on = g.right_trigger > 100;
+                if rt_on && !rt_held {
+                    send_key(hwnd, VK_SHIFT, false);
+                    std::thread::sleep(Duration::from_millis(15));
+                    tap_key(hwnd, VK_RETURN);
+                    std::thread::sleep(Duration::from_millis(15));
+                    send_key(hwnd, VK_SHIFT, true);
+                    refresh_at = Some(std::time::Instant::now());
+                }
+                rt_held = rt_on;
+                if (pressed & BTN_L3) != 0 {
+                    send_key(hwnd, VK_SHIFT, false);
+                    send_key(hwnd, VK_CONTROL, false);
+                    std::thread::sleep(Duration::from_millis(40));
+                    send_key(hwnd, VK_CONTROL, true);
+                    send_key(hwnd, VK_SHIFT, true);
+                }
+                if (pressed & BTN_R3) != 0 {
+                    tap_key(hwnd, 0x5A); // Z — отменить
+                }
+
                 // правый стик по вертикали или триггеры — колесо (коллекция, колоды, магазин)
                 let ry = stick_axis(g.thumb_ry);
                 if wheel_cd > 0 {
                     wheel_cd -= 1;
-                } else if g.right_trigger > 80 || ry > 0.25 || g.left_trigger > 80 || ry < -0.25 {
-                    let up = g.right_trigger > 80 || ry > 0.25;
+                } else if ry > 0.25 || ry < -0.25 {
+                    let up = ry > 0.25;
                     if focused {
                         hover_client(hwnd, nx * w, ny * h);
                     }
