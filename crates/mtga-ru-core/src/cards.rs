@@ -225,6 +225,64 @@ pub struct CardEntry {
     pub ru: String,
     pub kind: String,
     pub title: String,
+    /// Все тексты карты (название, тип, способности, художественный текст) с текущим переводом.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<CardPart>,
+}
+
+/// Один текст карты: оригинал и текущий перевод (пусто — не переведён).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CardPart {
+    pub label: String,
+    pub en: String,
+    pub ru: String,
+}
+
+/// Тексты карты из базы игры: название, тип и подтип, способности, художественный текст.
+fn card_parts(conn: &Connection, grp_id: i64, pairs: &crate::packs::PackPairs) -> Vec<CardPart> {
+    let row = conn.query_row(
+        "SELECT TitleId, TypeTextId, SubtypeTextId, FlavorTextId, AbilityIds FROM Cards WHERE GrpId = ?1",
+        [grp_id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0).unwrap_or(0),
+                r.get::<_, i64>(1).unwrap_or(0),
+                r.get::<_, i64>(2).unwrap_or(0),
+                r.get::<_, i64>(3).unwrap_or(0),
+                r.get::<_, String>(4).unwrap_or_default(),
+            ))
+        },
+    );
+    let Ok((title, ty, sub, flavor, abil)) = row else { return Vec::new() };
+    let loc = |id: i64| -> Option<String> {
+        if id <= 1 {
+            return None;
+        }
+        conn.query_row("SELECT Loc FROM Localizations_enUS WHERE LocId = ?1 LIMIT 1", [id], |r| r.get::<_, String>(0))
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+    };
+    let mut out: Vec<CardPart> = Vec::new();
+    let mut push = |label: &str, en: Option<String>| {
+        if let Some(en) = en {
+            if out.iter().any(|p| p.en == en) {
+                return;
+            }
+            let ru = pairs.get(&en).cloned().unwrap_or_default();
+            out.push(CardPart { label: label.into(), en, ru });
+        }
+    };
+    push("Название", loc(title));
+    push("Тип", loc(ty));
+    push("Подтип", loc(sub));
+    // AbilityIds: "abilityId:textLocId,abilityId:textLocId"
+    for a in abil.split(',') {
+        if let Some(t) = a.split(':').nth(1).and_then(|x| x.trim().parse::<i64>().ok()) {
+            push("Способность", loc(t));
+        }
+    }
+    push("Художественный текст", loc(flavor));
+    out
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -306,66 +364,84 @@ pub fn search_cards(
     if q.chars().count() < 2 {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<CardEntry> = Vec::new();
     let mut seen = HashSet::<String>::new();
+    let conn = game_dir.and_then(find_card_db).and_then(|p| open_ro(&p));
 
-    // 1. Search by Russian translation & English key in active pack
-    for (en, ru) in pairs {
-        if en.starts_with(rules::REGEX_PREFIX) {
-            continue;
+    // карта по точному английскому названию → GrpId (для совпадений по русскому переводу)
+    // основная печать: текст способностей как у большинства печатей (особые версии вроде
+    // «Thrum of the Vestige» не подставляются), при равенстве — IsPrimaryCard
+    let grp_by_title = |conn: &Connection, title: &str| -> Option<i64> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT cd.GrpId, cd.AbilityIds, cd.IsPrimaryCard FROM Cards cd \
+                 JOIN Localizations_enUS l ON l.LocId = cd.TitleId \
+                 WHERE l.Loc = ?1 AND cd.IsToken = 0 AND cd.IsRebalanced = 0",
+            )
+            .ok()?;
+        let rows: Vec<(i64, String, i64)> = stmt
+            .query_map([title], |r| {
+                Ok((r.get(0)?, r.get::<_, String>(1).unwrap_or_default(), r.get::<_, i64>(2).unwrap_or(0)))
+            })
+            .ok()?
+            .flatten()
+            .collect();
+        let count = |a: &str| rows.iter().filter(|r| r.1 == a).count();
+        rows.iter().max_by_key(|r| (count(&r.1), r.2)).map(|r| r.0)
+    };
+    let card_entry = |conn: Option<&Connection>, grp_id: i64, en: String, full: bool| -> CardEntry {
+        let parts = match (conn, full) {
+            (Some(c), true) => card_parts(c, grp_id, pairs),
+            _ => Vec::new(),
+        };
+        CardEntry {
+            grp_id,
+            ru: pairs.get(&en).cloned().unwrap_or_default(),
+            kind: if grp_id > 0 { "name".into() } else { "dict".into() },
+            title: en.clone(),
+            en,
+            parts,
         }
-        if ru.to_lowercase().contains(&q) || en.to_lowercase().contains(&q) {
-            if seen.insert(en.clone()) {
-                out.push(CardEntry {
-                    grp_id: 0,
-                    en: en.clone(),
-                    ru: ru.clone(),
-                    kind: "dict".into(),
-                    title: en.clone(),
-                });
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-    }
+    };
 
-    // 2. Also search Raw_CardDatabase for untranslated English card titles
-    if let Some(gdir) = game_dir {
-        if let Some(db_path) = find_card_db(gdir) {
-            if let Some(conn) = open_ro(&db_path) {
-                let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT DISTINCT cd.GrpId, l.Loc \
-                     FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.TitleId \
-                     WHERE lower(l.Loc) LIKE ?1 ESCAPE '\\' \
-                     ORDER BY length(l.Loc) LIMIT ?2",
-                ) {
-                    if let Ok(rows) = stmt.query_map((like, limit as i64), |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                    }) {
-                        for row in rows.flatten() {
-                            let (grp_id, en) = row;
-                            if seen.insert(en.clone()) {
-                                let ru = pairs.get(&en).cloned().unwrap_or_default();
-                                out.push(CardEntry {
-                                    grp_id,
-                                    en: en.clone(),
-                                    ru,
-                                    kind: "name".into(),
-                                    title: en,
-                                });
-                                if out.len() >= limit * 2 {
-                                    break;
-                                }
-                            }
-                        }
+    // 1. Карты из базы игры по английскому названию — сразу со всеми текстами и переводами
+    if let Some(conn) = conn.as_ref() {
+        let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT l.Loc FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.TitleId \
+             WHERE lower(l.Loc) LIKE ?1 ESCAPE '\\' AND cd.IsToken = 0 \
+             ORDER BY length(l.Loc) LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map((like, limit as i64), |r| r.get::<_, String>(0)) {
+                let titles: Vec<String> = rows.flatten().collect();
+                for en in titles {
+                    let Some(grp_id) = grp_by_title(conn, &en) else { continue };
+                    if seen.insert(en.clone()) {
+                        let full = out.len() < 20;
+                        out.push(card_entry(Some(conn), grp_id, en, full));
                     }
                 }
             }
         }
     }
 
+    // 2. Совпадения в словаре (в т.ч. по русскому тексту): название карты — как карта, остальное — строкой
+    for (en, ru) in pairs {
+        if out.len() >= limit * 2 {
+            break;
+        }
+        if en.starts_with(rules::REGEX_PREFIX) || seen.contains(en) {
+            continue;
+        }
+        if ru.to_lowercase().contains(&q) || en.to_lowercase().contains(&q) {
+            seen.insert(en.clone());
+            let grp = conn.as_ref().and_then(|c| grp_by_title(c, en)).unwrap_or(0);
+            let full = grp > 0 && out.iter().filter(|e| !e.parts.is_empty()).count() < 20;
+            out.push(card_entry(conn.as_ref(), grp, en.clone(), full));
+        }
+    }
+    // карты — вперёд, отдельные строки словаря — после
+    out.sort_by_key(|e| e.grp_id == 0);
     out
 }
 

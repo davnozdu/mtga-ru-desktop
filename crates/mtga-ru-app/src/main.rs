@@ -1,6 +1,11 @@
 //! MTGA RU — unified CLI, local server, and simple GUI launcher for SteamOS, macOS, and Windows.
 
+// Windows: без консольного окна при запуске двойным щелчком (CLI подключается к консоли родителя)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod server;
+#[cfg(any(target_os = "macos", windows))]
+mod window;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -37,6 +42,8 @@ fn print_help() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    window::attach_parent_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut server_only = false;
     let mut bind = "127.0.0.1".to_string();
@@ -195,32 +202,63 @@ fn main() {
     }
 
     let url = format!("http://127.0.0.1:{}", port);
-    // уже запущено (повторный запуск из Dock/Finder) — просто открываем интерфейс
-    if !server_only {
-        if let Ok(mut c) = std::net::TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            std::time::Duration::from_millis(300),
-        ) {
-            use std::io::{Read, Write};
-            let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(800)));
-            let _ = c.write_all(b"GET /favicon.png HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
-            let mut buf = [0u8; 16];
-            if c.read(&mut buf).map(|n| buf[..n].starts_with(b"HTTP/")).unwrap_or(false) {
-                open_browser(&url);
-                return;
-            }
-        }
+    // уже запущено (повторный запуск из Dock/Finder) — просто показываем интерфейс
+    if !server_only && server_alive(port) {
+        show_ui(&url);
+        return;
     }
-    if !server_only {
-        let open_url = url.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            open_browser(&open_url);
-        });
+    if server_only {
+        if let Err(e) = server::run_server(&bind, port, data_dir, exe_dir) {
+            eprintln!("Ошибка сервера: {}", e);
+            std::process::exit(1);
+        }
+        return;
     }
 
-    if let Err(e) = server::run_server(&bind, port, data_dir, exe_dir) {
-        eprintln!("Ошибка сервера: {}", e);
-        std::process::exit(1);
+    // сервер — в фоне, окно — в главном потоке (так требует macOS)
+    let (b, d, e) = (bind.clone(), data_dir.clone(), exe_dir.clone());
+    std::thread::spawn(move || {
+        if let Err(err) = server::run_server(&b, port, d, e) {
+            eprintln!("Ошибка сервера: {}", err);
+            std::process::exit(1);
+        }
+    });
+    for _ in 0..40 {
+        if server_alive(port) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    show_ui(&url);
+    // окна нет (Linux) — сервер работает, пока процесс жив
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Окно приложения; если не получилось (или Linux) — вкладка браузера.
+fn show_ui(url: &str) {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        match window::run(url) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => eprintln!("Окно не создано ({}), открываю браузер", e),
+        }
+    }
+    open_browser(url);
+}
+
+/// Наш сервер уже отвечает на этом порту.
+fn server_alive(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut c) = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_millis(300),
+    ) else {
+        return false;
+    };
+    let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+    let _ = c.write_all(b"GET /favicon.png HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    let mut buf = [0u8; 16];
+    c.read(&mut buf).map(|n| buf[..n].starts_with(b"HTTP/")).unwrap_or(false)
 }

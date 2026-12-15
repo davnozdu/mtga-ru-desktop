@@ -184,7 +184,9 @@ async function refresh(){
     ? `<span class="ok">Готов</span>`
     : `<span class="warn">Не настроен (нажмите «Пропатчить игру»)</span>`;
   const ap = ST.packs.find(p=>p.slug===ST.active_pack);
-  document.getElementById('st-pack').textContent = ap ? `${ap.name} (${ap.pairs} пар)` : 'Не выбран';
+  document.getElementById('st-pack').textContent = ap ? `${ap.name} (${ap.pairs} пар)`
+    : (ST.auto_master ? 'Загружаю мастер-словарь…' : 'Не выбран');
+  if(ST.auto_master && !window._amTimer) window._amTimer = setInterval(()=>{ if(!ST.auto_master){clearInterval(window._amTimer);window._amTimer=null;} refresh(); }, 2000);
   document.getElementById('btn-orig').textContent = ST.show_orig ? 'Сейчас: Оригинал (EN) → Вкл. RU' : 'Сейчас: Русский (RU) → Показать EN';
 
   document.getElementById('f-font').checked = ST.font_fix;
@@ -272,16 +274,26 @@ async function startLlm(only_missing){
 }
 async function searchCards(){
   const q = document.getElementById('card-q').value.trim();
+  const box = document.getElementById('card-res');
+  if(!ST.active_pack){ box.innerHTML = '<div class="small warn" style="padding:10px 0">Перевод не выбран — переводы карт пусты. Скачайте мастер-словарь на вкладке «Переводы».</div>'; }
   const r = await fetch('/api/cards/search?q='+encodeURIComponent(q));
   const list = await r.json();
-  document.getElementById('card-res').innerHTML = list.map((c,i)=>`
-    <div style="border-bottom:1px solid #21262d;padding:10px 0">
-      <div class="small">${esc(c.en)}</div>
-      <div style="display:flex;gap:6px;margin-top:4px">
-        <input id="ce-${i}" value="${esc(c.ru)}" style="margin:0">
-        <button class="primary" onclick="saveCard(${JSON.stringify(c.en)}, 'ce-${i}')">Сохранить</button>
-      </div>
-    </div>`).join('') || '<div class="small">Ничего не найдено</div>';
+  let n = 0;
+  const row = (label, en, ru) => { const id = 'ce-'+(n++); return `
+      <div style="margin-top:8px">
+        <div class="small"><b>${esc(label)}</b> · ${esc(en)}</div>
+        <div style="display:flex;gap:6px;margin-top:4px;align-items:flex-start">
+          <textarea id="${id}" rows="${Math.min(6, Math.max(1, Math.ceil(Math.max(en.length, ru.length)/70)))}" style="margin:0;flex:1;${ru?'':'border-color:#d29922'}" placeholder="нет перевода">${esc(ru)}</textarea>
+          <button class="primary" onclick="saveCard(${esc(JSON.stringify(en))}, '${id}')">Сохранить</button>
+        </div>
+      </div>`; };
+  box.innerHTML = (ST.active_pack ? '' : box.innerHTML) + (list.map(c => c.parts && c.parts.length
+    ? `<div style="border-bottom:1px solid #21262d;padding:12px 0">
+        <div><b>${esc(c.ru || c.en)}</b> <span class="small">${c.ru ? esc(c.en) : '(не переведено)'}</span></div>
+        ${c.parts.map(p => row(p.label, p.en, p.ru)).join('')}
+      </div>`
+    : `<div style="border-bottom:1px solid #21262d;padding:10px 0">${row('Строка', c.en, c.ru)}</div>`
+  ).join('') || '<div class="small">Ничего не найдено</div>');
 }
 async function saveCard(en, inputId){
   const ru = document.getElementById(inputId).value;

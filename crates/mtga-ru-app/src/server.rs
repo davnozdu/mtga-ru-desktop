@@ -134,6 +134,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                     "version": APP_VERSION,
                     "patch": ps,
                     "active_pack": store.config.active_pack,
+                    "auto_master": AUTO_MASTER.load(std::sync::atomic::Ordering::Acquire),
                     "packs": packs,
                     "fit": store.config.fit,
                     "font_fix": store.config.font_fix,
@@ -688,6 +689,9 @@ fn llm_stamp() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
 }
 
+/// Идёт автоматическая загрузка мастер-словаря (первый запуск).
+static AUTO_MASTER: AtomicBool = AtomicBool::new(false);
+
 pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) -> Result<(), String> {
     let addr = format!("{}:{}", bind, port);
     let server = Server::http(&addr).map_err(|e| format!("Не удалось открыть {}: {}", addr, e))?;
@@ -700,6 +704,45 @@ pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) ->
         llm_stop: Arc::new(AtomicBool::new(false)),
         llm_progress: Arc::new(Mutex::new(TranslateProgress::default())),
     });
+
+    // первый запуск / переводов нет — сами скачиваем мастер-словарь и делаем его активным
+    {
+        let st = state.clone();
+        let need = st.store.lock().map(|s| s.config.packs.is_empty()).unwrap_or(false);
+        if need {
+            AUTO_MASTER.store(true, std::sync::atomic::Ordering::Release);
+            std::thread::spawn(move || {
+                let (url, tok) = {
+                    let s = st.store.lock().unwrap();
+                    let u = if s.config.dict_sync_url.trim().is_empty() {
+                        mtga_ru_core::packs::default_sync_url()
+                    } else {
+                        s.config.dict_sync_url.clone()
+                    };
+                    (u, s.config.dict_sync_token.clone())
+                };
+                match mtga_ru_core::packs::download_dict(&url, &tok) {
+                    Ok((bytes, fname)) => {
+                        let mut store = st.store.lock().unwrap();
+                        let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                        match store.import_downloaded(&bytes, &fname, false, st.port as u32, gdir.as_deref()) {
+                            Ok(meta) => {
+                                if let Some(gd) = gdir {
+                                    if let Some(d) = store.active_dict_bin() {
+                                        let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                                    }
+                                }
+                                println!("Мастер-словарь загружен автоматически: {} пар", meta.pairs);
+                            }
+                            Err(e) => eprintln!("Мастер-словарь: {}", e),
+                        }
+                    }
+                    Err(e) => eprintln!("Мастер-словарь: {}", e),
+                }
+                AUTO_MASTER.store(false, std::sync::atomic::Ordering::Release);
+            });
+        }
+    }
 
     for mut req in server.incoming_requests() {
         let st = state.clone();

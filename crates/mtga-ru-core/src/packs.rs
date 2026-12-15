@@ -423,51 +423,66 @@ impl PackStore {
         port: u32,
         game_dir: Option<&Path>,
     ) -> Result<PackMeta, String> {
-        use std::io::Read;
-        use std::time::Duration;
+        let (bytes, fname) = download_dict(url, token)?;
+        self.import_downloaded(&bytes, &fname, merge, port, game_dir)
+    }
 
-        let clean_url = url.trim();
-        if clean_url.is_empty() {
-            return Err("Не указан URL для синхронизации словаря".into());
-        }
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(120))
-            .build();
-        let mut req = agent
-            .get(clean_url)
-            .set("User-Agent", &format!("mtga-ru-desktop/{}", crate::APP_VERSION));
-        if !token.trim().is_empty() {
-            req = req.set("Authorization", &format!("Bearer {}", token.trim()));
-        }
-        let resp = req
-            .call()
-            .map_err(|e| format!("Не удалось скачать словарь с {}: {}", clean_url, e))?;
-
-        let mut bytes = Vec::new();
-        resp.into_reader()
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Ошибка чтения ответа: {}", e))?;
-        if bytes.is_empty() {
-            return Err("Сервер вернул пустой файл".into());
-        }
-
-        let fname = clean_url
-            .split('?')
-            .next()
-            .unwrap_or(clean_url)
-            .rsplit('/')
-            .next()
-            .filter(|s| s.contains('.'))
-            .unwrap_or("dict-sync.zip")
-            .to_string();
-
+    /// Собирает словарь из уже скачанного архива (скачивание — без блокировки хранилища).
+    pub fn import_downloaded(
+        &mut self,
+        bytes: &[u8],
+        fname: &str,
+        merge: bool,
+        port: u32,
+        game_dir: Option<&Path>,
+    ) -> Result<PackMeta, String> {
         let dl_dir = self.data_dir.join("uploads");
         let _ = fs::create_dir_all(&dl_dir);
-        let tmp_path = dl_dir.join(&fname);
-        fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-        let res = self.import_source(&tmp_path, Some(&fname), port, merge, game_dir);
+        let tmp_path = dl_dir.join(fname);
+        fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
+        let res = self.import_source(&tmp_path, Some(fname), port, merge, game_dir);
         let _ = fs::remove_file(&tmp_path);
         res
     }
+}
+
+/// Скачивает архив словаря по ссылке. Возвращает байты и имя файла.
+pub fn download_dict(url: &str, token: &str) -> Result<(Vec<u8>, String), String> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    let clean_url = url.trim();
+    if clean_url.is_empty() {
+        return Err("Не указан URL для синхронизации словаря".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(120))
+        .build();
+    let mut req = agent
+        .get(clean_url)
+        .set("User-Agent", &format!("mtga-ru-desktop/{}", crate::APP_VERSION));
+    if !token.trim().is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", token.trim()));
+    }
+    let resp = req
+        .call()
+        .map_err(|e| format!("Не удалось скачать словарь с {}: {}", clean_url, e))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Ошибка чтения ответа: {}", e))?;
+    if bytes.is_empty() {
+        return Err("Сервер вернул пустой файл".into());
+    }
+    let fname = clean_url
+        .split('?')
+        .next()
+        .unwrap_or(clean_url)
+        .rsplit('/')
+        .next()
+        .filter(|s| s.contains('.'))
+        .unwrap_or("dict-sync.zip")
+        .to_string();
+    Ok((bytes, fname))
 }
