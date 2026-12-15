@@ -9,13 +9,14 @@ default = ["full"]
 # Lightweight feature set for in-process DLL/dylib agent (only dict + regex)
 agent = []
 # Full feature set for desktop/SteamOS app (compiler, zip, sqlite, llm, updater, patcher)
-full = ["dep:zip", "dep:serde", "dep:serde_json", "dep:rusqlite", "dep:ureq", "dep:sha2", "dep:hex"]
+full = ["dep:zip", "dep:serde", "dep:serde_json", "dep:indexmap", "dep:rusqlite", "dep:ureq", "dep:sha2", "dep:hex"]
 
 [dependencies]
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = { version = "1", optional = true, features = ["preserve_order"] }
+indexmap = { version = "2", optional = true, features = ["serde"] }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 ureq = { version = "2", features = ["json"], optional = true }
 sha2 = { version = "0.10", optional = true }

@@ -72,6 +72,8 @@ fn steam_roots() -> Vec<PathBuf> {
     if cfg!(target_os = "windows") {
         cands.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
         cands.push(PathBuf::from(r"C:\Program Files\Steam"));
+    } else if cfg!(target_os = "macos") {
+        cands.push(home.join("Library/Application Support/Steam"));
     } else {
         cands.push(home.join(".local/share/Steam"));
         cands.push(home.join(".steam/steam"));
@@ -103,31 +105,47 @@ fn find_steam_libraries(root: &Path) -> Vec<PathBuf> {
     libs
 }
 
+/// macOS: the game dir is the `MTGA.app` bundle. Accepts the bundle itself or the folder holding it
+/// (Steam: `steamapps/common/MTGA/MTGA.app`, next to `MTGA_Data`).
+fn mac_bundle(p: &Path) -> Option<PathBuf> {
+    if p.join("Contents/MacOS/MTGA").is_file() {
+        return Some(p.to_path_buf());
+    }
+    let inner = p.join("MTGA.app");
+    inner.join("Contents/MacOS/MTGA").is_file().then_some(inner)
+}
+
 pub fn find_game_dir(custom: Option<&str>) -> Option<PathBuf> {
     if let Some(c) = custom {
         let trimmed = c.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.join("MTGA.exe").is_file() || p.join("Contents/MacOS/MTGA").is_file() {
+            if p.join("MTGA.exe").is_file() {
                 return Some(p);
+            }
+            if let Some(b) = mac_bundle(&p) {
+                return Some(b);
             }
         }
     }
 
     if cfg!(target_os = "macos") {
         let home = home_dir();
-        let cands = [
+        let mut cands = vec![
             PathBuf::from("/Applications/MTGA.app"),
             home.join("Applications/MTGA.app"),
             PathBuf::from("/Users/Shared/Epic Games/MagicTheGathering/MTGA.app"),
             PathBuf::from("/Users/Shared/Epic Games/MTGA/MTGA.app"),
         ];
-        for c in cands {
-            if c.join("Contents/MacOS/MTGA").is_file() {
-                return Some(c);
+        // Steam: основная библиотека и дополнительные из libraryfolders.vdf
+        for root in steam_roots() {
+            for lib in find_steam_libraries(&root) {
+                for folder in ["MTGA", "Magic The Gathering Arena", "MTG Arena"] {
+                    cands.push(lib.join("steamapps/common").join(folder));
+                }
             }
         }
-        return None;
+        return cands.iter().find_map(|c| mac_bundle(c));
     }
 
     // Windows & SteamOS: check Steam libraries first
@@ -452,6 +470,41 @@ pub fn install_patch(
     Ok(notes.join(". "))
 }
 
+/// macOS: before launch, put the bundled agent into runtime/ if missing or different (app update)
+/// and deploy the active dictionary if it is not there yet.
+pub fn ensure_runtime(
+    game_dir: &Path,
+    data_dir: &Path,
+    bundled_agent: Option<&Path>,
+    active_dict: Option<&Path>,
+    flags: u32,
+    port: u32,
+) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let ru = runtime_ru_dir(game_dir, data_dir);
+    fs::create_dir_all(&ru).map_err(|e| e.to_string())?;
+    if let Some(src) = bundled_agent {
+        let dst = ru.join("libmtga_ru.dylib");
+        let same = match (fs::read(src), fs::read(&dst)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if !same {
+            let tmp = ru.join("libmtga_ru.dylib.tmp");
+            fs::copy(src, &tmp).map_err(|e| format!("Не удалось скопировать агент: {}", e))?;
+            fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(d) = active_dict {
+        if !ru.join("dict.bin").is_file() {
+            deploy_dict(game_dir, data_dir, d, flags, port)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn uninstall_patch(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
     if cfg!(target_os = "macos") {
         let _ = fs::remove_file(runtime_ru_dir(game_dir, data_dir).join("libmtga_ru.dylib"));
@@ -468,15 +521,29 @@ pub fn uninstall_patch(game_dir: &Path, data_dir: &Path) -> Result<String, Strin
 
 pub fn launch_game(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
     if cfg!(target_os = "macos") {
-        let bin = game_dir.join("Contents/MacOS/MTGA");
-        let dylib = runtime_ru_dir(game_dir, data_dir).join("libmtga_ru.dylib");
-        let mut cmd = Command::new(&bin);
-        if dylib.is_file() {
-            cmd.env("DYLD_INSERT_LIBRARIES", &dylib);
-            cmd.env("MTGA_RU_DIR", runtime_ru_dir(game_dir, data_dir));
+        // Агент — arm64 (игра IL2CPP). Процесс x86_64 (Intel или Rosetta) запустил бы и игру
+        // как x86_64 — агент в неё не загрузится.
+        if cfg!(target_arch = "x86_64") {
+            return Err("Перевод на macOS работает только на Apple Silicon (M1 и новее).".into());
         }
+        let bin = game_dir.join("Contents/MacOS/MTGA");
+        let ru = runtime_ru_dir(game_dir, data_dir);
+        let dylib = ru.join("libmtga_ru.dylib");
+        if !dylib.is_file() {
+            return Err("Агент не установлен — нажмите «Установить патч».".into());
+        }
+        if !ru.join("dict.bin").is_file() {
+            return Err("Словарь не собран — выберите или импортируйте перевод.".into());
+        }
+        // Запуск напрямую: через /usr/bin/open или env SIP вычищает DYLD_* переменные.
+        let mut cmd = Command::new(&bin);
+        cmd.env("DYLD_INSERT_LIBRARIES", &dylib).env("MTGA_RU_DIR", &ru);
+        if let Some(dir) = game_dir.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         cmd.spawn().map_err(|e| format!("Не удалось запустить MTGA.app: {}", e))?;
-        return Ok("MTG Arena запущена с нативным переводом (macOS).".into());
+        return Ok("MTG Arena запущена с переводом. Лог агента — внизу страницы.".into());
     }
 
     if cfg!(target_os = "windows") {

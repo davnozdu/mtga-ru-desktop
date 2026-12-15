@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+
+use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,7 +24,16 @@ pub struct PackMeta {
     pub bytes: usize,
     pub files: Vec<String>,
     pub updated_at: u64,
+    /// pairs rejected by the validator on the last import
+    #[serde(default)]
+    pub rejected: u32,
+    /// validator report of the last import
+    #[serde(default)]
+    pub report: String,
 }
+
+/// Pack pairs in file order (`pack.json` keeps this order).
+pub type PackPairs = IndexMap<String, String>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -162,17 +173,33 @@ impl PackStore {
         if p.is_file() { Some(p) } else { None }
     }
 
-    pub fn load_active_pairs(&self) -> HashMap<String, String> {
+    pub fn load_active_pairs(&self) -> PackPairs {
         if self.config.active_pack.is_empty() {
-            return HashMap::new();
+            return PackPairs::new();
         }
-        let p = self.pack_dir(&self.config.active_pack).join("pack.json");
+        self.load_pack(&self.config.active_pack)
+    }
+
+    pub fn load_pack(&self, slug: &str) -> PackPairs {
+        let p = self.pack_dir(slug).join("pack.json");
         fs::read_to_string(p)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| compiler::parse_pack_json(&s).ok())
+            .map(|v| v.into_iter().collect())
             .unwrap_or_default()
     }
 
+    fn write_pack_json(dir: &Path, map: &PackPairs) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let txt = serde_json::to_string(map).map_err(|e| e.to_string())?;
+        let tmp = dir.join("pack.json.tmp");
+        fs::write(&tmp, txt).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, dir.join("pack.json")).map_err(|e| e.to_string())
+    }
+
+    /// Imports `.zip` / `.txt` / `pack.json` / folder. Every pair goes through the validator
+    /// (kind of string from the game databases, so the card frame is checked on rules text only).
+    /// `merge` — keep the active pack and put new pairs over it; otherwise a new pack is created.
     pub fn import_source(
         &mut self,
         src: &Path,
@@ -184,52 +211,83 @@ impl PackStore {
         let name = display_name
             .map(|s| s.to_string())
             .unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let (new_pairs, files) = compiler::load_pairs_from_source(src)?;
+        let (raw, files) = compiler::load_pairs_from_source(src)?;
+        // repeated keys: the last file/line wins, position of the first is kept
+        let incoming: PackPairs = raw.into_iter().filter(|(k, v)| !k.is_empty() && !v.is_empty()).collect();
+        let incoming: Vec<(String, String)> = incoming.into_iter().collect();
 
-        if merge && !self.config.active_pack.is_empty() {
-            let stats = self.upsert_pairs(&new_pairs, port, game_dir)?;
-            let slug = self.config.active_pack.clone();
-            let meta = self.config.packs.get(&slug).cloned().unwrap_or(PackMeta {
-                slug,
-                name,
-                pairs: stats.pairs,
-                regex_count: stats.regex_count,
-                bytes: stats.bytes,
-                files: stats.files,
-                updated_at: now_ts(),
-            });
-            return Ok(meta);
+        let kinds = crate::cards::kind_index(game_dir);
+        let (checked, report) = crate::rules::filter(&incoming, |en| kinds.get(en).copied().unwrap_or("ui"));
+        if checked.is_empty() {
+            return Err(format!("ни одна строка не прошла проверку — {}", report.text()));
         }
 
-        let slug = slugify(&name);
-        let pdir = self.pack_dir(&slug);
-        fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
-
-        let map: HashMap<String, String> = new_pairs.iter().cloned().collect();
-        let json_txt = serde_json::to_string(&map).map_err(|e| e.to_string())?;
-        fs::write(pdir.join("pack.json"), json_txt).map_err(|e| e.to_string())?;
-
-        let expanded = crate::cards::expand_for_runtime(&new_pairs, game_dir);
-        let stats = compiler::compile_pairs_to_file(
-            &expanded,
-            &pdir.join("dict.bin"),
-            self.config.flags(),
-            port,
-            files,
-        )?;
-        let meta = PackMeta {
-            slug: slug.clone(),
-            name,
-            pairs: stats.pairs,
-            regex_count: stats.regex_count,
-            bytes: stats.bytes,
-            files: stats.files,
-            updated_at: now_ts(),
+        let merging = merge && !self.config.active_pack.is_empty();
+        let mut map = if merging { self.load_active_pairs() } else { PackPairs::new() };
+        for (k, v) in checked {
+            map.insert(k, v);
+        }
+        let slug = if merging { self.config.active_pack.clone() } else { slugify(&name) };
+        let meta_name = if merging {
+            self.config.packs.get(&slug).map(|m| m.name.clone()).unwrap_or(name)
+        } else {
+            name
         };
-        self.config.packs.insert(slug.clone(), meta.clone());
-        self.config.active_pack = slug;
+        Self::write_pack_json(&self.pack_dir(&slug), &map)?;
+        let prev_files = if merging {
+            self.config.packs.get(&slug).map(|m| m.files.clone()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.config.packs.insert(
+            slug.clone(),
+            PackMeta {
+                slug: slug.clone(),
+                name: meta_name,
+                pairs: map.len() as u32,
+                regex_count: 0,
+                bytes: 0,
+                files: prev_files.into_iter().chain(files).collect(),
+                updated_at: now_ts(),
+                rejected: report.rejected() as u32,
+                report: if report.rejected() > 0 { report.text() } else { String::new() },
+            },
+        );
+        self.config.active_pack = slug.clone();
         self.save_config()?;
-        Ok(meta)
+        self.rebuild_active(port, game_dir)?;
+        Ok(self.config.packs.get(&slug).cloned().unwrap())
+    }
+
+    /// Saves pairs as a new active pack (LLM "translate everything from scratch").
+    pub fn save_new_pack(
+        &mut self,
+        name: &str,
+        pairs: &[(String, String)],
+        port: u32,
+        game_dir: Option<&Path>,
+    ) -> Result<PackMeta, String> {
+        let slug = slugify(name);
+        let map: PackPairs = pairs.iter().cloned().collect();
+        Self::write_pack_json(&self.pack_dir(&slug), &map)?;
+        self.config.packs.insert(
+            slug.clone(),
+            PackMeta {
+                slug: slug.clone(),
+                name: name.to_string(),
+                pairs: map.len() as u32,
+                regex_count: 0,
+                bytes: 0,
+                files: vec![],
+                updated_at: now_ts(),
+                rejected: 0,
+                report: String::new(),
+            },
+        );
+        self.config.active_pack = slug.clone();
+        self.save_config()?;
+        self.rebuild_active(port, game_dir)?;
+        Ok(self.config.packs.get(&slug).cloned().unwrap())
     }
 
     /// Rebuilds `dict.bin` from `pack.json` of the active pack (automatically expanding `{oX}` and `CARDNAME`).
@@ -239,8 +297,7 @@ impl PackStore {
             return Err("Нет активного пака перевода".into());
         }
         let pdir = self.pack_dir(&slug);
-        let map = self.load_active_pairs();
-        let pairs: Vec<(String, String)> = map.into_iter().collect();
+        let pairs: Vec<(String, String)> = self.load_active_pairs().into_iter().collect();
         let expanded = crate::cards::expand_for_runtime(&pairs, game_dir);
         let files = self
             .config
@@ -276,7 +333,7 @@ impl PackStore {
             let slug = "custom".to_string();
             let pdir = self.pack_dir(&slug);
             fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
-            fs::write(pdir.join("pack.json"), "{}").map_err(|e| e.to_string())?;
+            Self::write_pack_json(&pdir, &PackPairs::new())?;
             self.config.packs.insert(
                 slug.clone(),
                 PackMeta {
@@ -287,6 +344,8 @@ impl PackStore {
                     bytes: 0,
                     files: vec![],
                     updated_at: now_ts(),
+                    rejected: 0,
+                    report: String::new(),
                 },
             );
             self.config.active_pack = slug;
@@ -296,13 +355,12 @@ impl PackStore {
         let mut map = self.load_active_pairs();
         for (en, ru) in updates {
             if ru.trim().is_empty() {
-                map.remove(en);
+                map.shift_remove(en);
             } else {
                 map.insert(en.clone(), ru.clone());
             }
         }
-        let json_txt = serde_json::to_string(&map).map_err(|e| e.to_string())?;
-        fs::write(pdir.join("pack.json"), json_txt).map_err(|e| e.to_string())?;
+        Self::write_pack_json(&pdir, &map)?;
         self.rebuild_active(port, game_dir)
     }
 
@@ -318,7 +376,9 @@ impl PackStore {
         self.save_config()
     }
 
-    /// Exports the active translation pack (`pack.json` + `dict.bin`) as a `.zip` archive in memory.
+    /// Exports the active pack as one `.zip`: `pack.json` (SteamOS / macOS / Windows) and
+    /// `Text/mtga-ru-full.txt` in XUnity format (Android, BepInEx) — the same layout as the
+    /// master dictionary and the Android launcher export.
     pub fn export_active_zip(&self) -> Result<Vec<u8>, String> {
         use std::io::{Cursor, Write};
         use zip::write::SimpleFileOptions;
@@ -326,10 +386,19 @@ impl PackStore {
         if self.config.active_pack.is_empty() {
             return Err("Нет активного пака перевода для экспорта".into());
         }
-        let pdir = self.pack_dir(&self.config.active_pack);
-        let pack_json = pdir.join("pack.json");
+        let pack_json = self.pack_dir(&self.config.active_pack).join("pack.json");
         if !pack_json.is_file() {
             return Err("Файл pack.json не найден".into());
+        }
+        let map = self.load_active_pairs();
+        let mut txt = String::with_capacity(map.len() * 96);
+        for (k, v) in &map {
+            if let Some(pat) = k.strip_prefix(crate::rules::REGEX_PREFIX) {
+                let pat = pat.replace('\n', "\\n").replace('\r', "\\r").replace('=', "\\=");
+                txt.push_str(&format!("r:{}={}\n", pat, compiler::escape_xunity(v)));
+            } else {
+                txt.push_str(&format!("{}={}\n", compiler::escape_xunity(k), compiler::escape_xunity(v)));
+            }
         }
         let mut cursor = Cursor::new(Vec::<u8>::new());
         {
@@ -338,13 +407,8 @@ impl PackStore {
             zw.start_file("pack.json", opts).map_err(|e| e.to_string())?;
             zw.write_all(&fs::read(&pack_json).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-
-            let dict_bin = pdir.join("dict.bin");
-            if dict_bin.is_file() {
-                zw.start_file("dict.bin", opts).map_err(|e| e.to_string())?;
-                zw.write_all(&fs::read(&dict_bin).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            }
+            zw.start_file("Text/mtga-ru-full.txt", opts).map_err(|e| e.to_string())?;
+            zw.write_all(txt.as_bytes()).map_err(|e| e.to_string())?;
             zw.finish().map_err(|e| e.to_string())?;
         }
         Ok(cursor.into_inner())

@@ -56,6 +56,22 @@ pub fn unescape_xunity(s: &str) -> String {
     out
 }
 
+/// XUnity escaping: `\\ \n \r \t \=` — inverse of [`unescape_xunity`].
+pub fn escape_xunity(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '=' => out.push_str("\\="),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn find_separator(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut depth = 0usize;
@@ -82,6 +98,20 @@ fn find_separator(line: &str) -> Option<usize> {
         i += 1;
     }
     first
+}
+
+/// Parses a `pack.json` object keeping file order (string values only).
+pub fn parse_pack_json(txt: &str) -> Result<Vec<(String, String)>, String> {
+    let txt = txt.strip_prefix('\u{feff}').unwrap_or(txt);
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(txt).map_err(|e| format!("JSON ошибка: {}", e))?;
+    Ok(map
+        .into_iter()
+        .filter_map(|(k, v)| match v {
+            serde_json::Value::String(s) if !k.is_empty() && !s.trim().is_empty() => Some((k, s)),
+            _ => None,
+        })
+        .collect())
 }
 
 pub fn parse_xunity_text(text: &str) -> Vec<(String, String)> {
@@ -147,43 +177,44 @@ pub fn build_dict_bin(pairs: &[(String, String)], flags: u32, port: u32) -> (Vec
         off
     };
 
-    // Deduplicate exact keys keeping the last value (matching XUnity behavior)
-    let mut order = Vec::<usize>::with_capacity(pairs.len());
+    // Exact keys are deduplicated keeping the last value (XUnity behavior). The pool is laid out in
+    // input order with regex pattern/replacement interleaved — byte-identical to the Android
+    // `DictBin` / `tools/build_dict_bin.py` output for a pack with unique keys.
     let mut last_idx = HashMap::<&str, usize>::with_capacity(pairs.len());
-    let mut rx_list = Vec::<(&str, &str)>::new();
+    for (idx, (k, v)) in pairs.iter().enumerate() {
+        if !k.is_empty() && !v.is_empty() && !k.starts_with("r:") {
+            last_idx.insert(k.as_str(), idx);
+        }
+    }
+
+    let mut exact = Vec::<(u64, u32)>::with_capacity(last_idx.len());
+    let mut normal = Vec::<(u64, u32)>::with_capacity(last_idx.len());
+    let mut rx_pairs = Vec::<(u32, u32)>::new();
+    let mut seen_exact = HashSet::<u64>::with_capacity(last_idx.len());
+    let mut seen_norm = HashSet::<u64>::with_capacity(last_idx.len());
+    let mut ku = Vec::<u16>::with_capacity(256);
+    let mut vu = Vec::<u16>::with_capacity(256);
+    let mut norm_buf = Vec::<u16>::with_capacity(256);
 
     for (idx, (k, v)) in pairs.iter().enumerate() {
         if k.is_empty() || v.is_empty() {
             continue;
         }
-        if let Some(pat) = k.strip_prefix("r:") {
-            rx_list.push((pat, v.as_str()));
-        } else {
-            last_idx.insert(k.as_str(), idx);
-        }
-    }
-    for (idx, (k, _)) in pairs.iter().enumerate() {
-        if !k.starts_with("r:") && last_idx.get(k.as_str()) == Some(&idx) {
-            order.push(idx);
-        }
-    }
-
-    let mut exact = Vec::<(u64, u32)>::with_capacity(order.len());
-    let mut normal = Vec::<(u64, u32)>::with_capacity(order.len());
-    let mut seen_exact = HashSet::<u64>::with_capacity(order.len());
-    let mut seen_norm = HashSet::<u64>::with_capacity(order.len());
-    let mut ku = Vec::<u16>::with_capacity(256);
-    let mut vu = Vec::<u16>::with_capacity(256);
-    let mut norm_buf = Vec::<u16>::with_capacity(256);
-
-    for idx in order {
-        let (k, v) = &pairs[idx];
-        ku.clear();
-        ku.extend(k.encode_utf16());
         vu.clear();
         vu.extend(v.encode_utf16());
+        if let Some(pat) = k.strip_prefix("r:") {
+            ku.clear();
+            ku.extend(pat.encode_utf16());
+            let po = put(&ku);
+            rx_pairs.push((po, put(&vu)));
+            continue;
+        }
+        if last_idx.get(k.as_str()) != Some(&idx) {
+            continue;
+        }
         let vo = put(&vu);
-
+        ku.clear();
+        ku.extend(k.encode_utf16());
         let eh = fnv1a_u16(&ku);
         if seen_exact.insert(eh) {
             exact.push((eh, vo));
@@ -195,15 +226,6 @@ pub fn build_dict_bin(pairs: &[(String, String)], flags: u32, port: u32) -> (Vec
                 normal.push((nh, vo));
             }
         }
-    }
-
-    let mut rx_pairs = Vec::<(u32, u32)>::with_capacity(rx_list.len());
-    for (pat, rep) in rx_list {
-        ku.clear();
-        ku.extend(pat.encode_utf16());
-        vu.clear();
-        vu.extend(rep.encode_utf16());
-        rx_pairs.push((put(&ku), put(&vu)));
     }
 
     while pool.len() % 8 != 0 {
@@ -331,10 +353,7 @@ pub fn load_pairs_from_source(src: &Path) -> Result<(Vec<(String, String)>, Vec<
         match ext.as_str() {
             "json" => {
                 let txt = fs::read_to_string(src).map_err(|e| e.to_string())?;
-                let txt = txt.strip_prefix('\u{feff}').unwrap_or(&txt);
-                let map: HashMap<String, String> =
-                    serde_json::from_str(txt).map_err(|e| format!("JSON ошибка: {}", e))?;
-                pairs.extend(map.into_iter());
+                pairs.extend(parse_pack_json(&txt)?);
                 files.push(src.file_name().unwrap_or_default().to_string_lossy().into_owned());
             }
             "txt" => {
@@ -390,10 +409,7 @@ pub fn load_pairs_from_source(src: &Path) -> Result<(Vec<(String, String)>, Vec<
                     let mut buf = Vec::new();
                     entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
                     let txt = String::from_utf8_lossy(&buf);
-                    let txt = txt.strip_prefix('\u{feff}').unwrap_or(&txt);
-                    let map: HashMap<String, String> =
-                        serde_json::from_str(txt).map_err(|e| format!("pack.json ошибка: {}", e))?;
-                    pairs.extend(map.into_iter());
+                    pairs.extend(parse_pack_json(&txt).map_err(|e| format!("pack.json: {}", e))?);
                     files.push(name);
                 }
             }

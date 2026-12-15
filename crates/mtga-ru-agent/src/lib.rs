@@ -1,8 +1,10 @@
-#[cfg(any(windows, target_os = "macos"))]
+// macOS: игра на IL2CPP (arm64) — там работает нативный C++-агент из native-agent/.
+// Этот крейт — агент для Mono-сборки Windows (и Wine/Proton на SteamOS).
+#[cfg(windows)]
 mod agent;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod detour;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 mod mono;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod proxy_win;
@@ -29,14 +31,4 @@ pub unsafe extern "system" fn DllMain(
         agent::spawn_agent();
     }
     1
-}
-
-#[cfg(target_os = "macos")]
-#[used]
-#[unsafe(link_section = "__DATA,__mod_init_func")]
-static MACOS_INIT: extern "C" fn() = macos_ctor;
-
-#[cfg(target_os = "macos")]
-extern "C" fn macos_ctor() {
-    agent::spawn_agent();
 }

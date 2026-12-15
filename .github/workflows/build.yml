@@ -81,45 +81,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Build universal macOS dylib & app binary
-        run: |
-          cargo build --release -p mtga-ru-agent --target x86_64-apple-darwin
-          cargo build --release -p mtga-ru-agent --target aarch64-apple-darwin
-          cargo build --release -p mtga-ru-app --target x86_64-apple-darwin
-          cargo build --release -p mtga-ru-app --target aarch64-apple-darwin
-          mkdir -p "dist/MTGA RU.app/Contents/MacOS" "dist/MTGA RU.app/Contents/Resources"
-          lipo -create \
-            target/x86_64-apple-darwin/release/libmtga_ru.dylib \
-            target/aarch64-apple-darwin/release/libmtga_ru.dylib \
-            -output "dist/MTGA RU.app/Contents/Resources/libmtga_ru.dylib"
-          lipo -create \
-            target/x86_64-apple-darwin/release/mtga-ru \
-            target/aarch64-apple-darwin/release/mtga-ru \
-            -output "dist/MTGA RU.app/Contents/MacOS/mtga-ru"
-          chmod +x "dist/MTGA RU.app/Contents/MacOS/mtga-ru"
-          cat > "dist/MTGA RU.app/Contents/Info.plist" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key><string>MTGA RU</string>
-            <key>CFBundleDisplayName</key><string>MTGA RU</string>
-            <key>CFBundleIdentifier</key><string>cz.davnozdu.mtga-ru-desktop</string>
-            <key>CFBundleVersion</key><string>1.0.0</string>
-            <key>CFBundleShortVersionString</key><string>1.0.0</string>
-            <key>CFBundleExecutable</key><string>mtga-ru</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>LSMinimumSystemVersion</key><string>12.0</string>
-          </dict>
-          </plist>
-          PLIST
-      - name: Sign macOS bundle (consistent identifier)
-        run: |
-          codesign --force --sign - --identifier cz.davnozdu.mtga-ru-desktop.agent "dist/MTGA RU.app/Contents/Resources/libmtga_ru.dylib"
-          codesign --force --deep --sign - --identifier cz.davnozdu.mtga-ru-desktop "dist/MTGA RU.app"
-      - name: Package mtga-ru-macos.zip
-        run: |
-          (cd dist && ditto -c -k --sequesterRsrc --keepParent "MTGA RU.app" mtga-ru-macos.zip)
+      - name: Build & package MTGA RU.app (universal app + native arm64 agent)
+        run: ./scripts/package_macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos

@@ -41,114 +41,180 @@ pub fn mana_to_sprite(s: &str) -> String {
     .into_owned()
 }
 
-/// Expands raw `{oX}` mana tokens and `CARDNAME` ability templates (using `Raw_CardDatabase_*.mtga`)
-/// into runtime-ready rendered `(key, value)` pairs for `dict.bin`.
-pub fn expand_for_runtime(
-    base_pairs: &[(String, String)],
-    game_dir: Option<&Path>,
-) -> Vec<(String, String)> {
-    let mut out = Vec::with_capacity(base_pairs.len() + 24_000);
-    let mut lookup = HashMap::<&str, &str>::with_capacity(base_pairs.len());
-    let mut seen_extra = HashSet::<String>::new();
+/// Prefix of a rebalanced Alchemy card title.
+pub const ARENA_A: &str = r#"<sprite="SpriteSheet_MiscIcons" name="arena_a">"#;
 
-    for (k, v) in base_pairs {
-        out.push((k.clone(), v.clone()));
-        lookup.insert(k.as_str(), v.as_str());
-    }
+/// Strips `<nobr>`, `<i>`, `<b>` — markup of the `Formatted = 1` variant.
+pub fn strip_fmt(s: &str) -> String {
+    s.replace("<nobr>", "")
+        .replace("</nobr>", "")
+        .replace("<i>", "")
+        .replace("</i>", "")
+        .replace("<b>", "")
+        .replace("</b>", "")
+}
 
-    // 1. Expand `{oX}` -> `<sprite="SpriteSheet_ManaIcons" name="xX" color="#FFFFFF">`
-    for (k, v) in base_pairs {
-        if k.starts_with(rules::REGEX_PREFIX) || !k.contains("{o") {
+/// Same as Android `Cards.parseAbilityIds`: `"123:4,567"` / `"[1,2]"` → `[123, 567]`, at most 40, no repeats.
+pub fn parse_ability_ids(ids: &str) -> Vec<i64> {
+    static SPLIT: OnceLock<Regex> = OnceLock::new();
+    let split = SPLIT.get_or_init(|| Regex::new(r"[,;\s]+").unwrap());
+    let cleaned = ids.replace(['[', ']', '"'], "");
+    let mut out = Vec::new();
+    for part in split.split(&cleaned) {
+        if out.len() >= 40 {
+            break;
+        }
+        let p = part.trim();
+        let p = p.split(':').next().unwrap_or("").trim();
+        if p.is_empty() {
             continue;
         }
-        let nk = mana_to_sprite(k);
-        if !lookup.contains_key(nk.as_str()) && seen_extra.insert(nk.clone()) {
-            out.push((nk, mana_to_sprite(v)));
+        if let Ok(id) = p.parse::<i32>() {
+            let id = id as i64;
+            if id > 0 && !out.contains(&id) {
+                out.push(id);
+            }
         }
     }
+    out
+}
 
-    // 2. Expand `CARDNAME` abilities per card using Raw_CardDatabase_*.mtga
-    let Some(gdir) = game_dir else { return out };
-    let Some(db_path) = find_card_db(gdir) else { return out };
-    let Some(conn) = open_ro(&db_path) else { return out };
+/// What to read from the card database for expansion (same as Android `DictBin.CardDbPlan`).
+#[derive(Default)]
+struct CardDbPlan {
+    /// abilityId → English ability texts containing CARDNAME (query order)
+    abilities: HashMap<i64, Vec<String>>,
+    /// (card title, ability ids with CARDNAME)
+    cards: Vec<(String, Vec<i64>)>,
+    /// `Formatted = 1` strings that differ from the plain variant by markup or the Alchemy prefix
+    formatted: Vec<String>,
+}
 
-    let mut ab_texts: HashMap<i64, Vec<String>> = HashMap::new();
+fn read_plan(db_path: &Path) -> CardDbPlan {
+    let mut plan = CardDbPlan::default();
+    let Some(conn) = open_ro(db_path) else { return plan };
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT a.Id, l.Loc FROM Abilities a JOIN Localizations_enUS l ON l.LocId = a.TextId WHERE l.Formatted IN (0, 1)",
+        "select a.Id, l.Loc from Abilities a join Localizations_enUS l on l.LocId = a.TextId where l.Formatted in (0, 1)",
     ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
             for (aid, loc) in rows.flatten() {
-                if loc.contains("CARDNAME") && lookup.contains_key(loc.as_str()) {
-                    ab_texts.entry(aid).or_default().push(loc);
+                let Some(loc) = loc else { continue };
+                if !loc.contains("CARDNAME") {
+                    continue;
+                }
+                let list = plan.abilities.entry(aid).or_default();
+                if !list.contains(&loc) {
+                    list.push(loc);
                 }
             }
         }
     }
-    if ab_texts.is_empty() {
-        return out;
-    }
-
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT l.Loc, cd.AbilityIds FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.TitleId WHERE cd.AbilityIds IS NOT NULL AND cd.AbilityIds <> ''",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (title_en, abids) in rows.flatten() {
-                if title_en.is_empty() {
-                    continue;
-                }
-                let title_ru = lookup.get(title_en.as_str()).copied().unwrap_or(title_en.as_str());
-                for part in abids.replace(['[', ']'], "").split(',') {
-                    let id_str = part.split(':').next().unwrap_or("").trim();
-                    let Ok(aid) = id_str.parse::<i64>() else { continue };
-                    let Some(texts) = ab_texts.get(&aid) else { continue };
-                    for t_en in texts {
-                        let Some(&t_ru) = lookup.get(t_en.as_str()) else { continue };
-                        let ek = mana_to_sprite(&t_en.replace("CARDNAME", &title_en));
-                        if !lookup.contains_key(ek.as_str()) && seen_extra.insert(ek.clone()) {
-                            let ev = mana_to_sprite(&t_ru.replace("CARDNAME", title_ru));
-                            out.push((ek, ev));
-                        }
+    if !plan.abilities.is_empty() {
+        if let Ok(mut stmt) = conn.prepare(
+            "select l.Loc, cd.AbilityIds from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId where cd.AbilityIds is not null and cd.AbilityIds <> ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))) {
+                for (title, ab) in rows.flatten() {
+                    let Some(title) = title.filter(|t| !t.is_empty()) else { continue };
+                    let ids: Vec<i64> = parse_ability_ids(ab.as_deref().unwrap_or(""))
+                        .into_iter()
+                        .filter(|a| plan.abilities.contains_key(a))
+                        .collect();
+                    if !ids.is_empty() {
+                        plan.cards.push((title, ids));
                     }
                 }
             }
         }
     }
-
-    // 3. Auto-resolve Formatted=1 `<nobr>`/`<i>`/`<b>` and Alchemy `<sprite="SpriteSheet_MiscIcons" name="arena_a">` variants
-    const ARENA_A: &str = r#"<sprite="SpriteSheet_MiscIcons" name="arena_a">"#;
-    let strip_fmt = |s: &str| -> String {
-        s.replace("<nobr>", "")
-            .replace("</nobr>", "")
-            .replace("<i>", "")
-            .replace("</i>", "")
-            .replace("<b>", "")
-            .replace("</b>", "")
-    };
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT DISTINCT Loc FROM Localizations_enUS WHERE Formatted = 1",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for loc in rows.flatten() {
-                if loc.is_empty() || lookup.contains_key(loc.as_str()) {
+    if let Ok(mut stmt) = conn.prepare("select distinct Loc from Localizations_enUS where Formatted = 1") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, Option<String>>(0)) {
+            for loc in rows.flatten().flatten() {
+                if loc.is_empty() {
                     continue;
                 }
                 let plain = strip_fmt(&loc);
-                let resolved = if let Some(&ru) = lookup.get(plain.as_str()) {
-                    Some(ru.to_string())
-                } else if let Some(rest) = plain.strip_prefix(ARENA_A) {
-                    lookup.get(rest.trim()).map(|ru| format!("{}{}", ARENA_A, ru))
-                } else {
-                    None
-                };
-                if let Some(ru) = resolved {
-                    if seen_extra.insert(loc.clone()) {
-                        out.push((loc, ru));
-                    }
+                if plain == loc && !plain.starts_with(ARENA_A) {
+                    continue;
                 }
+                plan.formatted.push(loc);
+            }
+        }
+    }
+    plan
+}
+
+/// Extra pairs the game actually prints (exact port of Android `DictBin.expand`, byte-identical
+/// `dict.bin` with `tools/build_dict_bin.py --db`):
+/// 1. `{oX}` → `<sprite="SpriteSheet_ManaIcons" name="xX" color="#FFFFFF">`;
+/// 2. `CARDNAME` → the real title of every card with that ability;
+/// 3. `Formatted = 1` variants (`<nobr>`/`<i>`/`<b>`, Alchemy prefix) of already translated strings.
+///
+/// Pairs whose key is already in the pack and repeats are not added.
+pub fn expand_pairs(base_pairs: &[(String, String)], card_db: Option<&Path>) -> Vec<(String, String)> {
+    let mut lookup = HashMap::<&str, &str>::with_capacity(base_pairs.len());
+    let mut mana = Vec::<(&str, &str)>::new();
+    for (k, v) in base_pairs {
+        if k.is_empty() || v.is_empty() || k.starts_with(rules::REGEX_PREFIX) {
+            continue;
+        }
+        lookup.insert(k.as_str(), v.as_str()); // last value wins, like the Android map
+        if k.contains("{o") {
+            mana.push((k.as_str(), v.as_str()));
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::<String>::new();
+    let mut add = |out: &mut Vec<(String, String)>, k: String, v: String| {
+        if k.is_empty() || v.is_empty() || lookup.contains_key(k.as_str()) || !seen.insert(k.clone()) {
+            return;
+        }
+        out.push((k, v));
+    };
+
+    for (k, v) in &mana {
+        add(&mut out, mana_to_sprite(k), mana_to_sprite(v));
+    }
+    let Some(db) = card_db else { return out };
+    let plan = read_plan(db);
+
+    for (title_en, ids) in &plan.cards {
+        let title_ru = lookup.get(title_en.as_str()).copied().filter(|s| !s.is_empty()).unwrap_or(title_en);
+        for aid in ids {
+            for t_en in &plan.abilities[aid] {
+                let Some(&t_ru) = lookup.get(t_en.as_str()) else { continue };
+                add(
+                    &mut out,
+                    mana_to_sprite(&t_en.replace("CARDNAME", title_en)),
+                    mana_to_sprite(&t_ru.replace("CARDNAME", title_ru)),
+                );
             }
         }
     }
 
+    for loc in &plan.formatted {
+        if lookup.contains_key(loc.as_str()) {
+            continue; // this variant is already translated in the pack
+        }
+        let plain = strip_fmt(loc);
+        if let Some(&ru) = lookup.get(plain.as_str()) {
+            add(&mut out, loc.clone(), ru.to_string());
+        } else if let Some(rest) = plain.strip_prefix(ARENA_A) {
+            if let Some(&base_ru) = lookup.get(rest.trim()) {
+                add(&mut out, loc.clone(), format!("{}{}", ARENA_A, base_ru));
+            }
+        }
+    }
+    out
+}
+
+/// Pack pairs plus [`expand_pairs`] — ready for `dict.bin`.
+pub fn expand_for_runtime(base_pairs: &[(String, String)], game_dir: Option<&Path>) -> Vec<(String, String)> {
+    let db = game_dir.and_then(find_card_db);
+    let extra = expand_pairs(base_pairs, db.as_deref());
+    let mut out = Vec::with_capacity(base_pairs.len() + extra.len());
+    out.extend_from_slice(base_pairs);
+    out.extend(extra);
     out
 }
 
@@ -179,26 +245,33 @@ pub struct ExportOptions {
 }
 
 fn find_raw_db(game_dir: &Path, prefix: &str) -> Option<PathBuf> {
-    let candidates = [
-        game_dir.join("MTGA_Data").join("Downloads").join("Raw"),
+    let raw = |d: &Path| d.join("MTGA_Data").join("Downloads").join("Raw");
+    let mut candidates = vec![
+        raw(game_dir),
         game_dir.join("Contents").join("Resources").join("Data").join("Downloads").join("Raw"),
-        game_dir.to_path_buf(),
     ];
+    // macOS Steam/Epic: game_dir = …/MTGA/MTGA.app, базы — в …/MTGA/MTGA_Data/Downloads/Raw
+    if let Some(parent) = game_dir.parent() {
+        candidates.push(raw(parent));
+    }
+    candidates.push(game_dir.to_path_buf());
     for dir in &candidates {
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut best: Option<(u64, PathBuf)> = None;
-        if let Ok(rd) = fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if name.starts_with(prefix) && name.ends_with(".mtga") {
-                    let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
-                    if sz > 1024 && best.as_ref().map(|(b, _)| sz > *b).unwrap_or(true) {
-                        best = Some((sz, p));
-                    }
-                }
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        // после обновления игры старая база может остаться: берём самую свежую
+        let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !(name.starts_with(prefix) && name.ends_with(".mtga")) {
+                continue;
+            }
+            let Ok(md) = e.metadata() else { continue };
+            if md.len() <= 1024 {
+                continue;
+            }
+            let t = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().map(|(b, _)| t > *b).unwrap_or(true) {
+                best = Some((t, p));
             }
         }
         if let Some((_, path)) = best {
@@ -225,7 +298,7 @@ fn open_ro(path: &Path) -> Option<Connection> {
 /// Searches active translation pairs + MTGA card database by Russian or English substring.
 pub fn search_cards(
     game_dir: Option<&Path>,
-    pairs: &HashMap<String, String>,
+    pairs: &crate::packs::PackPairs,
     query: &str,
     limit: usize,
 ) -> Vec<CardEntry> {
@@ -296,119 +369,159 @@ pub fn search_cards(
     out
 }
 
-/// Extracts strings from `Raw_CardDatabase_*.mtga` for LLM translation.
-pub fn export_for_translation(
+/// Key normalization used to decide whether a string is already translated (Android `Export.norm`):
+/// tags → space, whitespace collapsed, trimmed, lowercase.
+pub fn norm_key(s: &str) -> String {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let no_tags = TAG.get_or_init(|| Regex::new(r"<[^<>]{1,120}>").unwrap()).replace_all(s, " ");
+    no_tags.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Human label of the string kind by id prefix (sent to the model).
+pub fn kind_label(id: &str) -> &'static str {
+    if id.starts_with("name:") {
+        "название карты"
+    } else if id.starts_with("text:") {
+        "правила карты"
+    } else {
+        "интерфейс"
+    }
+}
+
+const TEXTS_SQL: &str = "select LocId, Loc from Localizations_enUS l where Formatted in (0, 1) and Loc is not null and Loc <> '' \
+     and (Formatted = 0 or not exists (select 1 from Localizations_enUS z where z.LocId = l.LocId and z.Formatted = 0))";
+
+/// English text → kind ("ui", "name", "text") from the game databases, so the validator checks the
+/// card frame only on rules text (Android `Export.kindIndex`). Empty when the game is not found.
+pub fn kind_index(game_dir: Option<&Path>) -> HashMap<String, &'static str> {
+    let mut out = HashMap::new();
+    let Some(gdir) = game_dir else { return out };
+    if let Some(conn) = find_ui_db(gdir).and_then(|p| open_ro(&p)) {
+        if let Ok(mut st) = conn.prepare("select enUS from Loc where enUS is not null and enUS <> ''") {
+            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                for en in rows.flatten() {
+                    out.insert(en, "ui");
+                }
+            }
+        }
+    }
+    if let Some(conn) = find_card_db(gdir).and_then(|p| open_ro(&p)) {
+        if let Ok(mut st) = conn.prepare(
+            "select distinct l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId where l.Loc is not null and l.Loc <> ''",
+        ) {
+            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+                for en in rows.flatten() {
+                    out.insert(en, "name");
+                }
+            }
+        }
+        if let Ok(mut st) = conn.prepare(TEXTS_SQL) {
+            if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(1)) {
+                for en in rows.flatten() {
+                    out.insert(en, "text");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strings for LLM translation: everything not in the active pack (`only_missing`) or everything
+/// (port of Android `Export.missing`). Matching against the pack is by normalized key, so a
+/// translation of the plain or `<nobr>` variant counts for both. Texts are `Formatted = 0`, or
+/// `Formatted = 1` when a string has only that variant (~47k texts of new cards).
+pub fn export_for_translation<'a, I>(
     game_dir: &Path,
-    existing: &HashMap<String, String>,
+    existing_keys: I,
     opts: &ExportOptions,
-) -> Result<Vec<UntranslatedItem>, String> {
-    let db_path = find_card_db(game_dir)
-        .ok_or_else(|| "База карт Raw_CardDatabase_*.mtga не найдена в папке игры".to_string())?;
-    let conn = open_ro(&db_path).ok_or_else(|| "Не удалось открыть SQLite базу карт".to_string())?;
-
-    let mut out = Vec::new();
+) -> Result<Vec<UntranslatedItem>, String>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let ui_db = find_ui_db(game_dir);
+    let card_db = find_card_db(game_dir);
+    if ui_db.is_none() && card_db.is_none() {
+        return Err("Базы игры Raw_ClientLocalization / Raw_CardDatabase не найдены в папке MTG Arena".into());
+    }
     let mut seen = HashSet::<String>::new();
-
-    const ARENA_A: &str = r#"<sprite="SpriteSheet_MiscIcons" name="arena_a">"#;
-    let strip_fmt = |s: &str| -> String {
-        s.replace("<nobr>", "")
-            .replace("</nobr>", "")
-            .replace("<i>", "")
-            .replace("</i>", "")
-            .replace("<b>", "")
-            .replace("</b>", "")
-    };
-
-    let mut push = |id: String, kind: &str, en: String| {
-        if rules::should_skip(&id, &en) {
+    if opts.only_missing {
+        for k in existing_keys {
+            if !k.starts_with(rules::REGEX_PREFIX) {
+                seen.insert(norm_key(k));
+            }
+        }
+    }
+    let mut all: Vec<(String, String)> = Vec::new();
+    let mut push = |id: String, en: String, seen: &mut HashSet<String>| {
+        if rules::skip(&id, &en) || !seen.insert(norm_key(&en)) {
             return;
         }
-        if opts.only_missing {
-            if existing.contains_key(&en) {
-                return;
-            }
-            let plain = strip_fmt(&en);
-            if existing.contains_key(&plain) {
-                return;
-            }
-            if let Some(rest) = plain.strip_prefix(ARENA_A) {
-                if existing.contains_key(rest.trim()) {
-                    return;
-                }
-            }
-        }
-        if !seen.insert(en.clone()) {
-            return;
-        }
-        let max_chars = rules::budget(&id, &en);
-        out.push(UntranslatedItem {
-            id,
-            kind: kind.to_string(),
-            en,
-            max_chars,
-        });
+        all.push((id, en));
     };
 
-    if opts.names {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT cd.TitleId, l.Loc FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.TitleId",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (tid, loc) in rows.flatten() {
-                    push(format!("name:{}", tid), "название карты", loc);
+    if let Some(conn) = ui_db.as_deref().and_then(open_ro) {
+        let mut st = conn
+            .prepare("select Key, enUS from Loc where enUS is not null and enUS <> ''")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for (key, en) in rows.flatten() {
+            push(format!("ui:{}", key), en, &mut seen);
+        }
+    }
+    if let Some(conn) = card_db.as_deref().and_then(open_ro) {
+        {
+            let mut st = conn
+                .prepare("select distinct cd.GrpId, l.Loc from Cards cd join Localizations_enUS l on l.LocId = cd.TitleId where l.Loc is not null and l.Loc <> ''")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for (grp, en) in rows.flatten() {
+                push(format!("name:{}", grp), en, &mut seen);
+            }
+        }
+        // flavor (art quotes) — a third of all texts; translated only on request
+        let mut flavor_ids = HashSet::<i64>::new();
+        if !opts.flavor {
+            if let Ok(mut st) = conn.prepare("select distinct FlavorTextId from Cards where FlavorTextId > 0") {
+                if let Ok(rows) = st.query_map([], |r| r.get::<_, i64>(0)) {
+                    flavor_ids.extend(rows.flatten());
                 }
             }
+        }
+        let mut st = conn.prepare(TEXTS_SQL).map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for (lid, en) in rows.flatten() {
+            if flavor_ids.contains(&lid) {
+                continue;
+            }
+            push(format!("text:{}", lid), en, &mut seen);
         }
     }
 
-    if opts.texts {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT a.TextId, l.Loc FROM Abilities a JOIN Localizations_enUS l ON l.LocId = a.TextId WHERE l.Formatted IN (0, 1)",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (tid, loc) in rows.flatten() {
-                    push(format!("text:{}", tid), "правила карты", loc);
-                }
+    Ok(all
+        .into_iter()
+        .filter(|(id, _)| {
+            if id.starts_with("ui:") {
+                opts.ui
+            } else if id.starts_with("name:") {
+                opts.names
+            } else {
+                opts.texts
             }
-        }
-    }
-
-    if opts.flavor {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT cd.FlavorId, l.Loc FROM Cards cd JOIN Localizations_enUS l ON l.LocId = cd.FlavorId WHERE cd.FlavorId > 0",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (fid, loc) in rows.flatten() {
-                    push(format!("flavor:{}", fid), "цитата карты", loc);
-                }
+        })
+        .map(|(id, en)| {
+            let max_chars = rules::budget(&id, &en);
+            UntranslatedItem {
+                kind: kind_label(&id).to_string(),
+                id,
+                en,
+                max_chars,
             }
-        }
-    }
-
-    if opts.ui {
-        if let Some(ui_path) = find_ui_db(game_dir) {
-            if let Some(ui_conn) = open_ro(&ui_path) {
-                if let Ok(mut stmt) = ui_conn.prepare(
-                    "SELECT Key, enUS FROM Loc WHERE enUS IS NOT NULL AND enUS <> ''",
-                ) {
-                    if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                        for (k, loc) in rows.flatten() {
-                            push(format!("ui:{}", k), "интерфейс", loc);
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT LocId, Loc FROM Localizations_enUS WHERE Formatted = 0",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (lid, loc) in rows.flatten() {
-                    push(format!("ui:{}", lid), "интерфейс", loc);
-                }
-            }
-        }
-    }
-
-    Ok(out)
+        })
+        .collect())
 }

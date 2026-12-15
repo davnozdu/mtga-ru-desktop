@@ -6,3 +6,4 @@ decky-plugin/bin/
 .DS_Store
 *.log
 *.tmp
+/native-agent/out/

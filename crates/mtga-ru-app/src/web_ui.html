@@ -78,7 +78,7 @@
     <hr style="border-color:#21262d;margin:14px 0">
     <h3 style="font-size:.95rem;margin:0 0 6px">Синхронизация словаря (GitHub / свой сервер / Wi-Fi)</h3>
     <label>URL архива словаря (GitHub Release, свой сервер или http://IP:8738/api/export.zip):</label>
-    <input id="sync-url" placeholder="https://github.com/davnozdu/mtga-ru-desktop/releases/latest/download/dict-master.zip">
+    <input id="sync-url" placeholder="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip">
     <label>Токен доступа (опционально, для приватного репозитория/сервера):</label>
     <input id="sync-tok" type="password" placeholder="ghp_... (если нужен)">
     <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -115,7 +115,9 @@
       <button onclick="startLlm(false)">↻ Перевести всё заново</button>
       <button class="danger" onclick="post('/api/llm/stop')">Стоп</button>
     </div>
+    <div class="small" style="margin-top:6px">«Доперевести новое» — только строки, которых нет в текущем переводе (после обновления игры); прерванный перевод продолжается с места остановки. «Всё заново» — весь текст баз, результат станет новым паком.</div>
     <div id="llm-prog" class="small" style="margin-top:10px"></div>
+    <details style="margin-top:6px"><summary class="small">Лог перевода</summary><pre id="llm-log" class="small" style="white-space:pre-wrap;max-height:300px;overflow:auto"></pre></details>
   </div>
 
   <div id="tab-cards" class="panel">
@@ -289,7 +291,7 @@ async function runValidate(){
   const r = await fetch('/api/validate', {method:'POST'});
   const j = await r.json();
   document.getElementById('val-res').innerHTML =
-    `<div class="ok">Проверено: ${j.checked}, корректных: ${j.ok}, замечаний: ${j.issues.length}</div>` +
+    `<div class="ok" style="white-space:pre-wrap">${esc(j.text || ('Проверено: '+j.checked+', корректных: '+j.ok))}</div>` +
     j.issues.slice(0,50).map(x=>`<div class="row"><div><div class="small">${esc(x.en)}</div><div>${esc(x.ru)}</div><div class="err small">${esc(x.reason)}</div></div></div>`).join('');
 }
 async function loadLog(){
@@ -311,7 +313,8 @@ setInterval(async ()=>{
   if(ST && ST.llm && ST.llm.progress && ST.llm.progress.running){
     const r = await fetch('/api/llm/progress');
     const p = await r.json();
-    document.getElementById('llm-prog').textContent = p.last_message;
+    document.getElementById('llm-prog').textContent = (p.phase && p.phase!=='простой' ? p.phase+' — ' : '') + p.last_message + (p.error ? ' · ошибка: '+p.error : '');
+    document.getElementById('llm-log').textContent = p.log || '';
     if(!p.running) refresh();
   }
 }, 2000);

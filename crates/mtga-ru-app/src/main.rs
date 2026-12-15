@@ -120,6 +120,14 @@ fn main() {
                     eprintln!("Ошибка: MTG Arena не найдена.");
                     std::process::exit(1);
                 };
+                let _ = patcher::ensure_runtime(
+                    &gdir,
+                    &store.data_dir,
+                    patcher::find_bundled_agent(&exe_dir).as_deref(),
+                    store.active_dict_bin().as_deref(),
+                    store.config.flags(),
+                    port as u32,
+                );
                 match patcher::launch_game(&gdir, &store.data_dir) {
                     Ok(msg) => println!("OK: {}", msg),
                     Err(e) => {

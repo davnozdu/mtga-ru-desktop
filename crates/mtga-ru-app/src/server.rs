@@ -189,6 +189,16 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             let Some(gdir) = patcher::find_game_dir(Some(&store.config.custom_game_dir)) else {
                 return err_msg(400, "MTG Arena не найдена.");
             };
+            if let Err(e) = patcher::ensure_runtime(
+                &gdir,
+                &store.data_dir,
+                patcher::find_bundled_agent(&st.exe_dir).as_deref(),
+                store.active_dict_bin().as_deref(),
+                store.config.flags(),
+                st.port as u32,
+            ) {
+                return err_msg(500, e);
+            }
             match patcher::launch_game(&gdir, &store.data_dir) {
                 Ok(m) => ok_msg(m),
                 Err(e) => err_msg(500, e),
@@ -267,7 +277,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                             let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
                         }
                     }
-                    ok_msg(format!("Загружен и собран «{}»: {} пар ({} КБ)", meta.name, meta.pairs, meta.bytes / 1024))
+                    ok_msg(format!("Загружен и собран «{}»: {} пар ({} КБ){}", meta.name, meta.pairs, meta.bytes / 1024, rejected_note(&meta)))
                 }
                 Err(e) => err_msg(400, e),
             }
@@ -399,9 +409,18 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
 
         (Method::Post, "/api/validate") => {
             let store = st.store.lock().unwrap();
+            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
             let pairs: Vec<(String, String)> = store.load_active_pairs().into_iter().collect();
-            let report = rules::validate_pack(&pairs);
-            json_resp(200, &report)
+            let kinds = cards::kind_index(gdir.as_deref());
+            let (_, report) = rules::filter(&pairs, |en| kinds.get(en).copied().unwrap_or("ui"));
+            json_resp(200, &serde_json::json!({
+                "total": report.total,
+                "checked": report.checked,
+                "ok": report.ok,
+                "reasons": report.reasons,
+                "issues": report.issues,
+                "text": report.text(),
+            }))
         }
 
         (Method::Post, "/api/llm/config") => {
@@ -435,42 +454,73 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                 return err_msg(409, "Перевод уже выполняется");
             }
             let Ok(opts) = read_json::<ExportOptions>(req) else { return err_msg(400, "Некорректный запрос"); };
-            let (cfg, gdir, existing) = {
+            let (cfg, gdir, existing, state_dir) = {
                 let store = st.store.lock().unwrap();
                 let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
-                (store.config.llm.clone(), gdir, store.load_active_pairs())
+                (store.config.llm.clone(), gdir, store.load_active_pairs(), store.data_dir.clone())
             };
             let Some(gdir) = gdir else {
-                return err_msg(400, "MTG Arena не найдена — нужна база карт Raw_CardDatabase_*.mtga");
+                return err_msg(400, "MTG Arena не найдена — нужны базы игры Raw_*.mtga");
             };
-            if cfg.api_key.trim().is_empty() && !cfg.base_url.contains("localhost") && !cfg.base_url.contains("127.0.0.1") {
-                return err_msg(400, "Укажите API-ключ нейросети");
+            if !cfg.configured() {
+                return err_msg(400, "Не задан провайдер, ключ или модель нейросети");
             }
-            let items = match cards::export_for_translation(&gdir, &existing, &opts) {
-                Ok(v) if !v.is_empty() => v,
-                Ok(_) => return ok_msg("Всё уже переведено — новых строк нет!"),
+            let items = match cards::export_for_translation(&gdir, existing.keys(), &opts) {
+                Ok(v) => v,
                 Err(e) => return err_msg(400, e),
             };
+            let pending_progress = llm::progress_file(&state_dir).is_file();
+            if items.is_empty() && !pending_progress {
+                return ok_msg("Всё уже переведено — новых строк нет!");
+            }
             let count = items.len();
+            let from_scratch = !opts.only_missing;
             st.llm_stop.store(false, Ordering::Release);
             let st_clone = st.clone();
             let stop = st.llm_stop.clone();
             let prog = st.llm_progress.clone();
 
             std::thread::spawn(move || {
-                llm::run_translation(cfg, items, stop, prog, move |batch| {
-                    let mut store = st_clone.store.lock().unwrap();
-                    let gd = patcher::find_game_dir(Some(&store.config.custom_game_dir));
-                    if store.upsert_pairs(&batch, st_clone.port as u32, gd.as_deref()).is_ok() {
+                let pairs = llm::run_translation(cfg, items, &state_dir, from_scratch, stop.clone(), prog.clone());
+                // «с нуля» и остановлено — активный перевод не трогаем, прогресс остаётся на диске
+                if pairs.is_empty() || (from_scratch && stop.load(Ordering::Relaxed)) {
+                    return;
+                }
+                {
+                    let mut p = prog.lock().unwrap();
+                    p.running = true;
+                    p.phase = "собираю пак и словарь".into();
+                }
+                let mut store = st_clone.store.lock().unwrap();
+                let gd = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                let port = st_clone.port as u32;
+                let res = if from_scratch {
+                    let name = format!("ru-full-{}", llm_stamp());
+                    store.save_new_pack(&name, &pairs, port, gd.as_deref()).map(|m| m.pairs)
+                } else {
+                    store.upsert_pairs(&pairs, port, gd.as_deref()).map(|s| s.pairs)
+                };
+                let mut p = prog.lock().unwrap();
+                p.running = false;
+                p.phase = "простой".into();
+                match res {
+                    Ok(n) => {
+                        llm::clear_progress(&store.data_dir);
                         if let Some(gd) = gd {
                             if let Some(d) = store.active_dict_bin() {
-                                let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st_clone.port as u32);
+                                let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), port);
                             }
                         }
+                        p.last_message = format!("{} Пак обновлён: {} пар в словаре.", p.last_message, n);
                     }
-                });
+                    Err(e) => p.last_message = format!("Перевод готов, но пак не собрался: {} (прогресс сохранён)", e),
+                }
             });
-            ok_msg(format!("Запущен перевод нейросетью: {} строк", count))
+            ok_msg(format!(
+                "Запущен перевод нейросетью: {} строк{}",
+                count,
+                if pending_progress && !from_scratch { " (продолжаю сохранённый прогресс)" } else { "" }
+            ))
         }
 
         (Method::Post, "/api/llm/stop") => {
@@ -558,10 +608,11 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
                         }
                     }
                     ok_msg(format!(
-                        "Словарь синхронизирован: «{}» ({} пар, {} КБ)",
+                        "Словарь синхронизирован: «{}» ({} пар, {} КБ){}",
                         meta.name,
                         meta.pairs,
-                        meta.bytes / 1024
+                        meta.bytes / 1024,
+                        rejected_note(&meta)
                     ))
                 }
                 Err(e) => err_msg(400, e),
@@ -599,6 +650,36 @@ fn url_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// "; отклонено валидатором N (причины…)" for import messages.
+fn rejected_note(meta: &mtga_ru_core::packs::PackMeta) -> String {
+    if meta.rejected == 0 {
+        return String::new();
+    }
+    let reasons: Vec<&str> = meta.report.lines().filter(|l| l.trim_start().starts_with('•')).take(4).map(|l| l.trim()).collect();
+    format!("; отклонено валидатором {} ({})", meta.rejected, reasons.join("; "))
+}
+
+/// `YYYYMMDD-HHMM` (UTC) for names of packs built by the LLM.
+fn llm_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{:04}{:02}{:02}-{:02}{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
 }
 
 pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) -> Result<(), String> {
