@@ -37,13 +37,20 @@ pub struct UpdateCheck {
     pub sha256: String,
 }
 
-fn parse_ver(v: &str) -> (u32, u32, u32) {
+/// `1.6.0` → (1, 6, 0, 1); бета `1.6.0-beta.1` → (1, 6, 0, 0): она младше выпуска 1.6.0,
+/// поэтому с беты предлагается обновление на финальную версию.
+fn parse_ver(v: &str) -> (u32, u32, u32, u32) {
     let clean = v.trim().trim_start_matches('v');
-    let mut parts = clean.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    let (core, pre) = match clean.split_once('-') {
+        Some((c, _)) => (c, true),
+        None => (clean, false),
+    };
+    let mut parts = core.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
+        if pre { 0 } else { 1 },
     )
 }
 
@@ -113,4 +120,16 @@ pub fn download_and_verify(url: &str, expected_sha256: &str, dst: &Path) -> Resu
         let _ = fs::create_dir_all(p);
     }
     fs::write(dst, &bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ver;
+
+    #[test]
+    fn beta_is_older_than_release() {
+        assert!(parse_ver("1.6.0") > parse_ver("1.6.0-beta.1"));
+        assert!(parse_ver("1.6.0-beta.1") > parse_ver("1.5.1"));
+        assert!(parse_ver("v1.5.1") == parse_ver("1.5.1"));
+    }
 }

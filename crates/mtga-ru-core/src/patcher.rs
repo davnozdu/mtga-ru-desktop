@@ -74,7 +74,7 @@ pub fn default_data_dir() -> PathBuf {
 
 /* ----------------------------------------------------------- Steam Helpers */
 
-fn steam_roots() -> Vec<PathBuf> {
+pub(crate) fn steam_roots() -> Vec<PathBuf> {
     let home = home_dir();
     let mut cands = Vec::new();
     if cfg!(target_os = "windows") {
@@ -99,7 +99,7 @@ fn steam_roots() -> Vec<PathBuf> {
     out
 }
 
-fn find_steam_libraries(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn find_steam_libraries(root: &Path) -> Vec<PathBuf> {
     let mut libs = vec![root.to_path_buf()];
     let vdf = root.join("steamapps").join("libraryfolders.vdf");
     let Ok(txt) = fs::read_to_string(&vdf) else { return libs };

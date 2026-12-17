@@ -6,6 +6,7 @@ import {
   Field,
   PanelSection,
   PanelSectionRow,
+  Navigation,
   ToggleField,
   showModal,
 } from "@decky/ui";
@@ -79,6 +80,11 @@ const importArchive = callable<[path: string], ActionResult>("import_archive");
 const selectPack = callable<[slug: string], ActionResult>("select_pack");
 const rebuildPack = callable<[], ActionResult>("rebuild_pack");
 const syncDict = callable<[merge: boolean], ActionResult>("sync_dict");
+const syncDictUrl = callable<[url: string], ActionResult>("sync_dict_url");
+const DICT_MASTER = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip";
+const DICT_CLAUDE = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip";
+// журнал открывается во встроенном браузере Steam поверх игры
+const openJournal = (live: boolean) => Navigation.NavigateToExternalWeb(`http://127.0.0.1:8738/journal${live ? "?live=1" : ""}`);
 const setFlags = callable<
   [fit: boolean, font_fix: boolean, marquee: boolean, original: boolean, touch_mode: boolean, gamepad_mode: boolean],
   ActionResult
@@ -270,6 +276,18 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
 
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => openJournal(true)} description="Карты, которые соперник уже показал в этом матче">
+            ▣ Карты соперника
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => openJournal(false)} description="Партии по ходам, закладки, колоды">
+            📖 Журнал партий
+          </ButtonItem>
+        </PanelSectionRow>
+
         {ready && (
           <PanelSectionRow>
             <ToggleField
@@ -300,6 +318,18 @@ function Content() {
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDict(false), "Скачиваю словарь (GitHub / Сервер)...")}>
             ☁ Обновить словарь (GitHub / Сервер)
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDictUrl(DICT_MASTER), "Скачиваю мастер-словарь...")}>
+            ☁ Мастер-словарь (dict-master)
+          </ButtonItem>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDictUrl(DICT_CLAUDE), "Скачиваю словарь от Claude...")}>
+            ☁ Словарь от Claude (dict-claude)
           </ButtonItem>
         </PanelSectionRow>
 

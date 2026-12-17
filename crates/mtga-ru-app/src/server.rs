@@ -19,10 +19,10 @@ use mtga_ru_core::{
 
 const WEB_UI_HTML: &str = include_str!("web_ui.html");
 
-struct AppState {
-    store: Mutex<PackStore>,
+pub(crate) struct AppState {
+    pub(crate) store: Mutex<PackStore>,
     exe_dir: PathBuf,
-    port: u16,
+    pub(crate) port: u16,
     llm_stop: Arc<AtomicBool>,
     llm_progress: Arc<Mutex<TranslateProgress>>,
 }
@@ -100,6 +100,10 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             .with_header(Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap())
             .with_header(Header::from_bytes("Access-Control-Allow-Methods", "GET, POST, OPTIONS").unwrap())
             .with_header(Header::from_bytes("Access-Control-Allow-Headers", "Content-Type, X-Filename").unwrap());
+    }
+
+    if let Some(r) = crate::journal::handle(req, &method, path, query, st) {
+        return r;
     }
 
     match (method, path) {
@@ -635,7 +639,7 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
     }
 }
 
-fn url_decode(s: &str) -> String {
+pub(crate) fn url_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -704,6 +708,8 @@ pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) ->
         llm_stop: Arc::new(AtomicBool::new(false)),
         llm_progress: Arc::new(Mutex::new(TranslateProgress::default())),
     });
+
+    crate::journal::on_start(&state.store.lock().unwrap().data_dir.clone());
 
     // первый запуск / переводов нет — сами скачиваем мастер-словарь и делаем его активным
     {

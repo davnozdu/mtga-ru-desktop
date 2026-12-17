@@ -15,6 +15,8 @@ pub mod packs;
 pub mod patcher;
 #[cfg(feature = "full")]
 pub mod updater;
+#[cfg(feature = "full")]
+pub mod journal;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "davnozdu/mtga-ru-desktop";
