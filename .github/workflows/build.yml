@@ -158,3 +158,6 @@ jobs:
         with:
           files: out/*
           generate_release_notes: true
+          # бета (тег v1.6.0-beta.1 и т.п.) — пре-релиз, не «последний»: автообновление её не ставит
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}

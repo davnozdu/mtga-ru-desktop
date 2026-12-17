@@ -55,6 +55,8 @@
       <button class="play" id="btn-play" onclick="post('/api/launch')">▶ Запустить игру</button>
       <button class="primary" onclick="post('/api/patch')">⚡ Пропатчить игру</button>
       <button onclick="toggleOrig()" id="btn-orig">РУ ↔ EN (F9)</button>
+      <button onclick="location.href='/journal'">📖 Журнал партий</button>
+      <button onclick="fetch('/api/journal/overlay',{method:'POST'}).then(r=>r.json()).then(j=>{if(!j.ok)toast(j.error)})" title="Компактное окно поверх игры (F8)">▣ Карты соперника</button>
     </div>
     <div id="toast"></div>
   </div>
@@ -78,13 +80,20 @@
     </div>
     <hr style="border-color:#21262d;margin:14px 0">
     <h3 style="font-size:.95rem;margin:0 0 6px">Синхронизация словаря (GitHub / свой сервер / Wi-Fi)</h3>
+    <label>Какой словарь скачивать:</label>
+    <select id="dict-src" onchange="pickDict()">
+      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip">Мастер-словарь (dict-master)</option>
+      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip">Словарь от Claude (dict-claude)</option>
+      <option value="custom">Свой адрес…</option>
+    </select>
+    <div class="small">Оба словаря ставятся отдельными переводами — переключаться между ними можно в списке ниже.</div>
     <label>URL архива словаря (GitHub Release, свой сервер или http://IP:8738/api/export.zip):</label>
     <input id="sync-url" placeholder="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip">
     <label>Токен доступа (опционально, для приватного репозитория/сервера):</label>
     <input id="sync-tok" type="password" placeholder="ghp_... (если нужен)">
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button onclick="saveSync()">Сохранить источник</button>
-      <button class="primary" onclick="pullSync(false)">☁ Скачать мастер-словарь</button>
+      <button class="primary" onclick="pullSync(false)">☁ Скачать выбранный словарь</button>
       <button onclick="pullSync(true)">☁ Дополнить текущий (merge)</button>
     </div>
     <h3 style="font-size:.95rem;margin:16px 0 6px">Установленные переводы</h3>
@@ -199,7 +208,12 @@ async function refresh(){
   document.getElementById('llm-model').value = ST.llm.model;
   document.getElementById('llm-threads').value = ST.llm.threads;
   document.getElementById('llm-key').placeholder = ST.llm.has_key ? 'Ключ сохранён (введите новый для замены)' : 'sk-...';
-  document.getElementById('sync-url').value = ST.dict_sync_url || '';
+  const su = document.getElementById('sync-url');
+  if (document.activeElement !== su) {
+    su.value = ST.dict_sync_url || '';
+    const ds = document.getElementById('dict-src');
+    ds.value = [...ds.options].some(o => o.value === su.value) ? su.value : 'custom';
+  }
   document.getElementById('sync-tok').placeholder = ST.dict_sync_has_token ? 'Токен сохранён (введите новый для замены)' : 'ghp_... (если нужен)';
   if(ST.llm.progress && ST.llm.progress.last_message) {
     document.getElementById('llm-prog').textContent = ST.llm.progress.last_message;
@@ -249,6 +263,14 @@ async function pullSync(merge){
     url: document.getElementById('sync-url').value,
     merge
   });
+}
+function pickDict(){
+  const v = document.getElementById('dict-src').value;
+  if(v === 'custom'){ document.getElementById('sync-url').focus(); return; }
+  document.getElementById('sync-url').value = v;
+  // выбор сразу запоминается, чтобы обновление статуса не вернуло старый адрес
+  fetch('/api/sync/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url: v, token: ''})})
+    .then(()=>refresh());
 }
 function applyPreset(){
   const v = document.getElementById('llm-preset').value;

@@ -18,6 +18,8 @@ tiny_http = "0.12"
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 wry = "0.58"
 tao = "0.38"
+# F8 — окно с картами соперника поверх игры
+global-hotkey = "0.11"
 
 [build-dependencies]
 winresource = "0.1"

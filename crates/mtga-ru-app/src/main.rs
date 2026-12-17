@@ -3,6 +3,7 @@
 // Windows: без консольного окна при запуске двойным щелчком (CLI подключается к консоли родителя)
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod journal;
 mod server;
 #[cfg(any(target_os = "macos", windows))]
 mod window;
