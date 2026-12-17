@@ -865,7 +865,10 @@ function viewSources() {
       h += '<div>2. На Android игра пишет лог в системный журнал. Модуль KernelSU сохраняет его, только пока включено ниже, и только пока идёт игра.</div>';
       h += '<div class="row" style="margin-top:8px"><button id="cap" class="' + (c.capture ? 'gray' : '') + '">' + (c.capture ? 'Выключить запись лога' : 'Включить запись лога') + '</button>' +
         '<button id="bub" class="' + (c.bubble ? 'gray' : '') + '">' + (c.bubble ? 'Выключить кнопку поверх игры' : 'Включить кнопку поверх игры') + '</button></div>';
+      if (c.capture && c.moduleCapture === false) h += '<div class="warn" style="margin-top:6px">Установленный модуль KernelSU не умеет записывать лог. Соберите модуль на главной странице лаунчера, установите его в KernelSU и перезагрузите телефон.</div>';
       if (c.bubble && !c.overlayPermission) h += '<div class="warn" style="margin-top:6px">Разрешите приложению «Поверх других окон»: <a href="#" id="perm">открыть настройку</a>.</div>';
+      if (c.bubble) h += '<div class="muted" style="margin-top:6px">Кнопка видна, пока запущена игра. Её можно перетащить, она прилипает к краю экрана. Нажатие показывает карты соперника в текущем матче, нажатие мимо панели закрывает её.</div>';
+      if (c.cardDb === false) h += '<div class="muted" style="margin-top:6px">Названия и тексты карт появятся, когда модуль скопирует базу карт игры (запрос уже отправлен).</div>';
     } else {
       h += '<div>2. Журнал читает Player.log игры. Окно поверх игры: кнопка ниже' + (c.hotkey ? ' или клавиша <b>' + esc(c.hotkey) + '</b>' : '') + '.</div>';
       if (c.overlay) h += '<div class="row" style="margin-top:8px"><button id="ovl">Окно поверх игры</button></div>';
@@ -948,7 +951,12 @@ function viewSources() {
 /* --- живой режим: кнопка поверх игры --- */
 var liveTimer = null;
 function viewLive() {
-  $app.innerHTML = '<div class="row" style="justify-content:space-between"><b>Карты соперника</b><span id="lst2" class="muted"></span></div><div id="lv" style="margin-top:6px"><div class="muted">читаю лог…</div></div>';
+  // в панели поверх игры на Android есть мост MtgaRuPanel: крупная кнопка «закрыть»
+  var panel = window.MtgaRuPanel;
+  $app.innerHTML = '<div class="row" style="justify-content:space-between"><b>Карты соперника</b><span id="lst2" class="muted"></span>' +
+    (panel ? '<button class="gray" id="lvClose" style="min-width:48px;min-height:44px" aria-label="Закрыть">✕</button>' : '') +
+    '</div><div id="lv" style="margin-top:6px"><div class="muted">читаю лог…</div></div>';
+  if (panel) document.getElementById('lvClose').onclick = function () { panel.close(); };
   tickLive();
 }
 function tickLive() {
