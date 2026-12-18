@@ -84,6 +84,22 @@ build(f);
   assert.strictEqual(p.matches['m-1'].games.length, 2);
 }
 
+// Буферизация на устройстве может завершить запись файла внутри многострочного JSON.
+{
+  const first = Buffer.from('noise\n{"greToClientEvent":{\n');
+  const second = Buffer.from('"greToClientMessages":[]} }\n');
+  const seen = [];
+  const scanner = new ML.Scanner('player', o => seen.push(o));
+  const readTo = scanner.push(first, 0);
+  const safe = scanner.safeOffset(readTo);
+  assert.strictEqual(safe, 6);
+  assert.strictEqual(seen.length, 0);
+  const restarted = new ML.Scanner('player', o => seen.push(o));
+  const rest = Buffer.concat([first, second]).subarray(safe);
+  restarted.push(rest, safe);
+  assert.strictEqual(seen.length, 1, 'часть события сохранена между сбросами буфера');
+}
+
 // колоды
 {
   const d = ML.parseDeck('Deck\n4 Lightning Bolt (STA) 42\n2 Shock\n\nSideboard\n1 Duress (M21) 96\n');

@@ -221,28 +221,53 @@ fn kv_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("journal").join("kv")
 }
 
-pub fn kv_get(data_dir: &Path, key: &str) -> Option<Vec<u8>> {
+static KV_WRITE: Mutex<()> = Mutex::new(());
+
+pub fn kv_read(data_dir: &Path, key: &str) -> Result<Option<Vec<u8>>, String> {
     if !valid_key(key) {
-        return None;
+        return Err("недопустимый ключ".into());
     }
-    fs::read(kv_dir(data_dir).join(format!("{}.json", key))).ok()
+    match fs::read(kv_dir(data_dir).join(format!("{}.json", key))) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
-pub fn kv_put(data_dir: &Path, key: &str, val: &[u8]) -> Result<(), String> {
+pub fn kv_revision(value: Option<&[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    value.map(|v| hex::encode(Sha256::digest(v))).unwrap_or_else(|| "missing".into())
+}
+
+/// false — другой клиент успел изменить значение; клиент перечитает и повторит операцию.
+pub fn kv_put(data_dir: &Path, key: &str, val: &[u8], expected: Option<&str>) -> Result<bool, String> {
     if !valid_key(key) {
         return Err("недопустимый ключ".into());
     }
     serde_json::from_slice::<serde_json::Value>(val).map_err(|e| format!("не JSON: {}", e))?;
+    let _guard = KV_WRITE.lock().map_err(|e| e.to_string())?;
+    if let Some(rev) = expected {
+        if kv_revision(kv_read(data_dir, key)?.as_deref()) != rev {
+            return Ok(false);
+        }
+    }
     let dir = kv_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{}.tmp", key));
     fs::write(&tmp, val).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, dir.join(format!("{}.json", key))).map_err(|e| e.to_string())
+    fs::rename(&tmp, dir.join(format!("{}.json", key))).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
-pub fn kv_del(data_dir: &Path, key: &str) {
-    if valid_key(key) {
-        let _ = fs::remove_file(kv_dir(data_dir).join(format!("{}.json", key)));
+pub fn kv_del(data_dir: &Path, key: &str) -> Result<(), String> {
+    if !valid_key(key) {
+        return Err("недопустимый ключ".into());
+    }
+    let _guard = KV_WRITE.lock().map_err(|e| e.to_string())?;
+    match fs::remove_file(kv_dir(data_dir).join(format!("{}.json", key))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -623,12 +648,16 @@ mod tests {
     #[test]
     fn kv_roundtrip() {
         let d = std::env::temp_dir().join(format!("mtga-ru-kv-{}", std::process::id()));
-        kv_put(&d, "index", b"[1,2]").unwrap();
-        assert_eq!(kv_get(&d, "index").unwrap(), b"[1,2]");
-        assert!(kv_put(&d, "bad", b"{not json").is_err());
+        kv_put(&d, "index", b"[1,2]", None).unwrap();
+        assert_eq!(kv_read(&d, "index").unwrap().unwrap(), b"[1,2]");
+        let revision = kv_revision(Some(b"[1,2]"));
+        assert!(kv_put(&d, "index", b"[1,2,3]", Some(&revision)).unwrap());
+        assert!(!kv_put(&d, "index", b"[4]", Some(&revision)).unwrap());
+        assert_eq!(kv_read(&d, "index").unwrap().unwrap(), b"[1,2,3]");
+        assert!(kv_put(&d, "bad", b"{not json", None).is_err());
         assert_eq!(kv_list(&d, "in"), vec!["index".to_string()]);
-        kv_del(&d, "index");
-        assert!(kv_get(&d, "index").is_none());
+        kv_del(&d, "index").unwrap();
+        assert!(kv_read(&d, "index").unwrap().is_none());
         let _ = fs::remove_dir_all(d);
     }
 

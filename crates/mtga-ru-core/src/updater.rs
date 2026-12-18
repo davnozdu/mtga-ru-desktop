@@ -37,20 +37,23 @@ pub struct UpdateCheck {
     pub sha256: String,
 }
 
-/// `1.6.0` → (1, 6, 0, 1); бета `1.6.0-beta.1` → (1, 6, 0, 0): она младше выпуска 1.6.0,
-/// поэтому с беты предлагается обновление на финальную версию.
-fn parse_ver(v: &str) -> (u32, u32, u32, u32) {
-    let clean = v.trim().trim_start_matches('v');
-    let (core, pre) = match clean.split_once('-') {
-        Some((c, _)) => (c, true),
-        None => (clean, false),
-    };
+/// Стабильная версия старше любой предварительной; beta.2 старше beta.1.
+fn parse_ver(v: &str) -> (u32, u32, u32, bool, Vec<(bool, u32, String)>) {
+    let clean = v.trim().trim_start_matches('v').split('+').next().unwrap_or("");
+    let (core, pre) = clean.split_once('-').unwrap_or((clean, ""));
     let mut parts = core.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    let preview = pre.split('.').filter(|s| !s.is_empty()).map(|s| {
+        match s.parse::<u32>() {
+            Ok(n) => (false, n, String::new()),
+            Err(_) => (true, 0, s.to_owned()),
+        }
+    }).collect();
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
-        if pre { 0 } else { 1 },
+        pre.is_empty(),
+        preview,
     )
 }
 
@@ -131,5 +134,7 @@ mod tests {
         assert!(parse_ver("1.6.0") > parse_ver("1.6.0-beta.1"));
         assert!(parse_ver("1.6.0-beta.1") > parse_ver("1.5.1"));
         assert!(parse_ver("v1.5.1") == parse_ver("1.5.1"));
+        assert!(parse_ver("1.6.0-beta.2") > parse_ver("1.6.0-beta.1"));
+        assert!(parse_ver("1.6.0-beta.10") > parse_ver("1.6.0-beta.2"));
     }
 }

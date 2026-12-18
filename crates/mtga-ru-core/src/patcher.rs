@@ -527,6 +527,43 @@ pub fn uninstall_patch(game_dir: &Path, data_dir: &Path) -> Result<String, Strin
     Ok("Патч отключён и удалён.".into())
 }
 
+/// Steam's macOS build of Arena exits immediately when the client is unavailable.
+fn prepare_macos_steam(game_dir: &Path) -> Result<(), String> {
+    let steam_install = game_dir.ancestors().any(|dir| {
+        dir.file_name().and_then(|n| n.to_str()) == Some("common")
+            && dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("steamapps")
+    });
+    if !steam_install {
+        return Ok(());
+    }
+
+    let running = || Command::new("/usr/bin/pgrep")
+        .args(["-x", "steam_osx"])
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    if running() {
+        return Ok(());
+    }
+    let status = Command::new("/usr/bin/open")
+        .args(["-a", "Steam"])
+        .status()
+        .map_err(|e| format!("Не удалось открыть Steam: {e}"))?;
+    if !status.success() {
+        return Err("Не удалось открыть Steam. Запустите клиент Steam.".into());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !running() {
+        if std::time::Instant::now() >= deadline {
+            return Err("Steam ещё запускается. Дождитесь входа в аккаунт и повторите запуск игры.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    // The client process appears before its IPC service and account login are ready.
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    Ok(())
+}
+
 pub fn launch_game(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
     if cfg!(target_os = "macos") {
         // Агент — arm64 (игра IL2CPP). Процесс x86_64 (Intel или Rosetta) запустил бы и игру
@@ -543,6 +580,7 @@ pub fn launch_game(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
         if !ru.join("dict.bin").is_file() {
             return Err("Словарь не собран — выберите или импортируйте перевод.".into());
         }
+        prepare_macos_steam(game_dir)?;
         // Запуск напрямую: через /usr/bin/open или env SIP вычищает DYLD_* переменные.
         let mut cmd = Command::new(&bin);
         cmd.env("DYLD_INSERT_LIBRARIES", &dylib).env("MTGA_RU_DIR", &ru);
@@ -550,7 +588,14 @@ pub fn launch_game(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
             cmd.current_dir(dir);
         }
         cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        cmd.spawn().map_err(|e| format!("Не удалось запустить MTGA.app: {}", e))?;
+        let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить MTGA.app: {}", e))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                return Err(format!("MTG Arena завершилась при запуске ({status}). Проверьте вход в Steam и попробуйте снова."));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
         return Ok("MTG Arena запущена с переводом. Лог агента — внизу страницы.".into());
     }
 

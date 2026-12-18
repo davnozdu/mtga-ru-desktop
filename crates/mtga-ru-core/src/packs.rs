@@ -61,6 +61,11 @@ pub fn default_sync_url() -> String {
         .to_string()
 }
 
+pub const DEFAULT_PACKS: [(&str, &str, &str); 2] = [
+    ("dict-master", "dict-master.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip"),
+    ("dict-claude", "dict-claude.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip"),
+];
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -208,6 +213,18 @@ impl PackStore {
         merge: bool,
         game_dir: Option<&Path>,
     ) -> Result<PackMeta, String> {
+        self.import_source_with_activation(src, display_name, port, merge, game_dir, true)
+    }
+
+    fn import_source_with_activation(
+        &mut self,
+        src: &Path,
+        display_name: Option<&str>,
+        port: u32,
+        merge: bool,
+        game_dir: Option<&Path>,
+        activate: bool,
+    ) -> Result<PackMeta, String> {
         let name = display_name
             .map(|s| s.to_string())
             .unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
@@ -253,9 +270,8 @@ impl PackStore {
                 report: if report.rejected() > 0 { report.text() } else { String::new() },
             },
         );
-        self.config.active_pack = slug.clone();
-        self.save_config()?;
-        self.rebuild_active(port, game_dir)?;
+        if activate || self.config.active_pack.is_empty() { self.config.active_pack = slug.clone(); }
+        self.rebuild_pack(&slug, port, game_dir)?;
         Ok(self.config.packs.get(&slug).cloned().unwrap())
     }
 
@@ -296,13 +312,17 @@ impl PackStore {
         if slug.is_empty() {
             return Err("Нет активного пака перевода".into());
         }
-        let pdir = self.pack_dir(&slug);
-        let pairs: Vec<(String, String)> = self.load_active_pairs().into_iter().collect();
+        self.rebuild_pack(&slug, port, game_dir)
+    }
+
+    fn rebuild_pack(&mut self, slug: &str, port: u32, game_dir: Option<&Path>) -> Result<CompileStats, String> {
+        let pdir = self.pack_dir(slug);
+        let pairs: Vec<(String, String)> = self.load_pack(slug).into_iter().collect();
         let expanded = crate::cards::expand_for_runtime(&pairs, game_dir);
         let files = self
             .config
             .packs
-            .get(&slug)
+            .get(slug)
             .map(|m| m.files.clone())
             .unwrap_or_default();
         let stats = compiler::compile_pairs_to_file(
@@ -312,7 +332,7 @@ impl PackStore {
             port,
             files,
         )?;
-        if let Some(m) = self.config.packs.get_mut(&slug) {
+        if let Some(m) = self.config.packs.get_mut(slug) {
             m.pairs = stats.pairs;
             m.regex_count = stats.regex_count;
             m.bytes = stats.bytes;
@@ -436,11 +456,30 @@ impl PackStore {
         port: u32,
         game_dir: Option<&Path>,
     ) -> Result<PackMeta, String> {
+        self.import_downloaded_with_activation(bytes, fname, merge, port, game_dir, true)
+    }
+
+    pub fn has_default_pack(&self, slug: &str) -> bool {
+        self.config.packs.contains_key(slug)
+            && self.pack_dir(slug).join("pack.json").is_file()
+            && self.pack_dir(slug).join("dict.bin").is_file()
+    }
+
+    pub fn import_default_pack(
+        &mut self, bytes: &[u8], fname: &str, port: u32, game_dir: Option<&Path>,
+    ) -> Result<PackMeta, String> {
+        self.import_downloaded_with_activation(bytes, fname, false, port, game_dir, false)
+    }
+
+    fn import_downloaded_with_activation(
+        &mut self, bytes: &[u8], fname: &str, merge: bool, port: u32,
+        game_dir: Option<&Path>, activate: bool,
+    ) -> Result<PackMeta, String> {
         let dl_dir = self.data_dir.join("uploads");
         let _ = fs::create_dir_all(&dl_dir);
         let tmp_path = dl_dir.join(fname);
         fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
-        let res = self.import_source(&tmp_path, Some(fname), port, merge, game_dir);
+        let res = self.import_source_with_activation(&tmp_path, Some(fname), port, merge, game_dir, activate);
         let _ = fs::remove_file(&tmp_path);
         res
     }

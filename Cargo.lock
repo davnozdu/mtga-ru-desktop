@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-agent"
-version = "1.6.0-beta.1"
+version = "1.6.0-beta.3"
 dependencies = [
  "libc",
  "mtga-ru-core",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-app"
-version = "1.6.0-beta.1"
+version = "1.6.0-beta.3"
 dependencies = [
  "global-hotkey",
  "mtga-ru-core",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "mtga-ru-core"
-version = "1.6.0-beta.1"
+version = "1.6.0-beta.3"
 dependencies = [
  "hex",
  "indexmap",

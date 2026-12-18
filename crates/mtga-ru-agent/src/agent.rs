@@ -575,9 +575,19 @@ impl AgentState {
             return;
         }
         if let Some(e) = self.orig_reg.get_mut(&key) {
-            (self.mono.gchandle_free)(e.en);
-            e.en = (self.mono.gchandle_new)(src, 0);
-            return;
+            if (self.mono.gchandle_get_target)(e.weak) == self_obj {
+                let previous = (self.mono.gchandle_get_target)(e.en) as *mut MonoString;
+                if previous == src || (!previous.is_null() && self.mono.str_slice(previous) == self.mono.str_slice(src)) {
+                    return;
+                }
+                let next = (self.mono.gchandle_new)(src, 0);
+                if next != 0 {
+                    (self.mono.gchandle_free)(e.en);
+                    e.en = next;
+                }
+                return;
+            }
+            self.forget_orig(key);
         }
         while self.orig_reg.len() >= ORIG_MAX {
             if let Some(&k) = self.orig_reg.keys().next() {

@@ -158,11 +158,16 @@ pub fn handle(req: &mut Request, method: &Method, path: &str, query: &str, st: &
 
         (Method::Get, "/api/journal/kv") => {
             let key = param(query, "key").unwrap_or_default();
-            match journal::kv_get(&data_dir, &key) {
-                Some(b) => Response::from_data(b)
+            match journal::kv_read(&data_dir, &key) {
+                Ok(Some(b)) => {
+                    let rev = journal::kv_revision(Some(&b));
+                    Response::from_data(b)
+                    .with_header(Header::from_bytes("X-Revision", rev).unwrap())
                     .with_header(Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap())
-                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap()),
-                None => err(404, "нет"),
+                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                }
+                Ok(None) => err(404, "нет"),
+                Err(e) => err(500, &e),
             }
         }
         (Method::Post, "/api/journal/kv") => {
@@ -171,14 +176,18 @@ pub fn handle(req: &mut Request, method: &Method, path: &str, query: &str, st: &
                 Ok(b) => b,
                 Err(r) => return Some(r),
             };
-            match journal::kv_put(&data_dir, &key, &b) {
-                Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+            let expected = param(query, "rev");
+            match journal::kv_put(&data_dir, &key, &b, expected.as_deref()) {
+                Ok(true) => json(200, &serde_json::json!({ "ok": true })),
+                Ok(false) => err(409, "Запись изменена другим окном"),
                 Err(e) => err(400, &e),
             }
         }
         (Method::Post, "/api/journal/kv-del") => {
-            journal::kv_del(&data_dir, &param(query, "key").unwrap_or_default());
-            json(200, &serde_json::json!({ "ok": true }))
+            match journal::kv_del(&data_dir, &param(query, "key").unwrap_or_default()) {
+                Ok(()) => json(200, &serde_json::json!({ "ok": true })),
+                Err(e) => err(500, &e),
+            }
         }
         (Method::Get, "/api/journal/kv-list") => {
             json(200, &journal::kv_list(&data_dir, &param(query, "prefix").unwrap_or_default()))

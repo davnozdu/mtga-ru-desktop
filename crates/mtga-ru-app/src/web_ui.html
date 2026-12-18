@@ -194,7 +194,7 @@ async function refresh(){
     : `<span class="warn">Не настроен (нажмите «Пропатчить игру»)</span>`;
   const ap = ST.packs.find(p=>p.slug===ST.active_pack);
   document.getElementById('st-pack').textContent = ap ? `${ap.name} (${ap.pairs} пар)`
-    : (ST.auto_master ? 'Загружаю мастер-словарь…' : 'Не выбран');
+    : (ST.auto_master ? 'Загружаю словари…' : 'Не выбран');
   if(ST.auto_master && !window._amTimer) window._amTimer = setInterval(()=>{ if(!ST.auto_master){clearInterval(window._amTimer);window._amTimer=null;} refresh(); }, 2000);
   document.getElementById('btn-orig').textContent = ST.show_orig ? 'Сейчас: Оригинал (EN) → Вкл. RU' : 'Сейчас: Русский (RU) → Показать EN';
 

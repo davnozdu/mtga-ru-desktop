@@ -210,7 +210,9 @@ fn handle(req: &mut Request, st: &Arc<AppState>) -> Response<std::io::Cursor<Vec
             ) {
                 return err_msg(500, e);
             }
-            match patcher::launch_game(&gdir, &store.data_dir) {
+            let data_dir = store.data_dir.clone();
+            drop(store);
+            match patcher::launch_game(&gdir, &data_dir) {
                 Ok(m) => ok_msg(m),
                 Err(e) => err_msg(500, e),
             }
@@ -711,39 +713,37 @@ pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) ->
 
     crate::journal::on_start(&state.store.lock().unwrap().data_dir.clone());
 
-    // первый запуск / переводов нет — сами скачиваем мастер-словарь и делаем его активным
+    // Оба словаря поставляются отдельно. Уже выбранный перевод сохраняется.
     {
         let st = state.clone();
-        let need = st.store.lock().map(|s| s.config.packs.is_empty()).unwrap_or(false);
+        let need = st.store.lock().map(|s| {
+            mtga_ru_core::packs::DEFAULT_PACKS.iter().any(|(slug, _, _)| !s.has_default_pack(slug))
+        }).unwrap_or(false);
         if need {
             AUTO_MASTER.store(true, std::sync::atomic::Ordering::Release);
             std::thread::spawn(move || {
-                let (url, tok) = {
-                    let s = st.store.lock().unwrap();
-                    let u = if s.config.dict_sync_url.trim().is_empty() {
-                        mtga_ru_core::packs::default_sync_url()
-                    } else {
-                        s.config.dict_sync_url.clone()
-                    };
-                    (u, s.config.dict_sync_token.clone())
-                };
-                match mtga_ru_core::packs::download_dict(&url, &tok) {
-                    Ok((bytes, fname)) => {
-                        let mut store = st.store.lock().unwrap();
-                        let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
-                        match store.import_downloaded(&bytes, &fname, false, st.port as u32, gdir.as_deref()) {
-                            Ok(meta) => {
-                                if let Some(gd) = gdir {
-                                    if let Some(d) = store.active_dict_bin() {
-                                        let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                for (slug, fname, url) in mtga_ru_core::packs::DEFAULT_PACKS {
+                    if st.store.lock().unwrap().has_default_pack(slug) { continue; }
+                    match mtga_ru_core::packs::download_dict(url, "") {
+                        Ok((bytes, _)) => {
+                            let mut store = st.store.lock().unwrap();
+                            if store.has_default_pack(slug) { continue; }
+                            let before = store.config.active_pack.clone();
+                            let gdir = patcher::find_game_dir(Some(&store.config.custom_game_dir));
+                            match store.import_default_pack(&bytes, fname, st.port as u32, gdir.as_deref()) {
+                                Ok(meta) => {
+                                    if before != store.config.active_pack {
+                                        if let (Some(gd), Some(d)) = (gdir, store.active_dict_bin()) {
+                                            let _ = patcher::deploy_dict(&gd, &store.data_dir, &d, store.config.flags(), st.port as u32);
+                                        }
                                     }
+                                    println!("Словарь загружен автоматически: {} — {} пар", meta.name, meta.pairs);
                                 }
-                                println!("Мастер-словарь загружен автоматически: {} пар", meta.pairs);
+                                Err(e) => eprintln!("{}: {}", fname, e),
                             }
-                            Err(e) => eprintln!("Мастер-словарь: {}", e),
                         }
+                        Err(e) => eprintln!("{}: {}", fname, e),
                     }
-                    Err(e) => eprintln!("Мастер-словарь: {}", e),
                 }
                 AUTO_MASTER.store(false, std::sync::atomic::Ordering::Release);
             });
