@@ -4,7 +4,7 @@
 //! inside `MTGA.app` (macOS via `DYLD_INSERT_LIBRARIES=libmtga_ru.dylib`).
 
 use core::ffi::{c_char, c_void, CStr};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -27,6 +27,7 @@ use crate::mono::{
 const FIT_MIN_SCALE: f32 = 0.7;
 const MEMO_SIZE: usize = 16384;
 const STR_CACHE_CAP: usize = 32768;
+const DYN_CACHE_SIZE: usize = 2048;
 const ORIG_MAX: usize = 600;
 const MARQ_MAX: usize = 200;
 const MAX_HOOKS: usize = 4;
@@ -259,6 +260,13 @@ struct StrSlot {
     handle: usize,
 }
 
+#[derive(Clone, Copy)]
+struct DynSlot {
+    hash: u64,
+    len: u32,
+    handle: usize,
+}
+
 #[derive(Clone, Copy, Default)]
 struct FitOffsets {
     auto_sz: usize,
@@ -286,6 +294,7 @@ struct AgentState {
     memo: Vec<MemoSlot>,
     str_cache: Vec<StrSlot>,
     str_count: usize,
+    dyn_cache: Vec<DynSlot>,
 
     fit: bool,
     font_fix: bool,
@@ -326,6 +335,13 @@ static STATE: OnceLock<Mutex<AgentState>> = OnceLock::new();
 static IN_HOOK: AtomicBool = AtomicBool::new(false);
 static SHOW_ORIG: AtomicBool = AtomicBool::new(false);
 static ORIG_DIRTY: AtomicBool = AtomicBool::new(false);
+static TEXT_NS: AtomicU64 = AtomicU64::new(0);
+static TEXT_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// Время (мс) и число вызовов перевода в главном потоке игры с прошлого запроса — для строки «скорость» журнала.
+pub fn take_text_cost() -> (f32, u64) {
+    (TEXT_NS.swap(0, Ordering::Relaxed) as f32 / 1e6, TEXT_CALLS.swap(0, Ordering::Relaxed))
+}
 
 type SetTextFn = unsafe extern "C" fn(*mut MonoObject, *mut MonoString, usize, usize);
 type TickFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
@@ -382,25 +398,44 @@ impl AgentState {
             return core::ptr::null_mut();
         }
         let h = fnv1a_u16(slice);
+        let len32 = slice.len() as u32;
         let slot_idx = (h as usize) & (MEMO_SIZE - 1);
         let memo = self.memo[slot_idx];
-        if memo.len == slice.len() as u32 && memo.hash == h {
+        if memo.len == len32 && memo.hash == h {
             return if memo.val == EMPTY {
                 core::ptr::null_mut()
             } else {
                 self.get_or_create_dict_str(memo.val)
             };
         }
-        match self.mapped.dict.translate(slice, &mut self.norm_buf) {
+        let dyn_idx = (h as usize) & (DYN_CACHE_SIZE - 1);
+        let dslot = self.dyn_cache[dyn_idx];
+        if dslot.len == len32 && dslot.hash == h && dslot.handle != 0 {
+            let target = (self.mono.gchandle_get_target)(dslot.handle) as *mut MonoString;
+            if !target.is_null() {
+                return target;
+            }
+        }
+        match self.mapped.dict.translate_hashed(slice, h, &mut self.norm_buf) {
             TranslateResult::None => {
-                self.memo[slot_idx] = MemoSlot { hash: h, len: slice.len() as u32, val: EMPTY };
+                self.memo[slot_idx] = MemoSlot { hash: h, len: len32, val: EMPTY };
                 core::ptr::null_mut()
             }
             TranslateResult::Dict(off) => {
-                self.memo[slot_idx] = MemoSlot { hash: h, len: slice.len() as u32, val: off };
+                self.memo[slot_idx] = MemoSlot { hash: h, len: len32, val: off };
                 self.get_or_create_dict_str(off)
             }
-            TranslateResult::Dynamic(u8s) => self.mono.new_string_utf8(&u8s),
+            TranslateResult::Dynamic(u8s) => {
+                let s = self.mono.new_string_utf8(&u8s);
+                if !s.is_null() {
+                    if dslot.handle != 0 {
+                        (self.mono.gchandle_free)(dslot.handle);
+                    }
+                    let handle = (self.mono.gchandle_new)(s, 0);
+                    self.dyn_cache[dyn_idx] = DynSlot { hash: h, len: len32, handle };
+                }
+                s
+            }
         }
     }
 
@@ -440,7 +475,12 @@ impl AgentState {
         if cnt_obj.is_null() {
             return false;
         }
-        let count = read_at::<i32>(cnt_obj, 16);
+        let count = if let Some(unbox) = self.mono.object_unbox {
+            let p = unbox(cnt_obj) as *const i32;
+            if p.is_null() { 0 } else { *p }
+        } else {
+            read_at::<i32>(cnt_obj, 16)
+        };
         if count <= 0 || count > 64 {
             return false;
         }
@@ -743,6 +783,7 @@ unsafe fn dispatch_text(idx: usize, self_obj: *mut MonoObject, src: *mut MonoStr
         orig(self_obj, src, a2, a3);
         return;
     }
+    let t0 = Instant::now();
     let out = if let Some(lock) = STATE.get() {
         if let Ok(mut st) = lock.try_lock() {
             st.process_text(self_obj, src)
@@ -752,6 +793,8 @@ unsafe fn dispatch_text(idx: usize, self_obj: *mut MonoObject, src: *mut MonoStr
     } else {
         src
     };
+    TEXT_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    TEXT_CALLS.fetch_add(1, Ordering::Relaxed);
     IN_HOOK.store(false, Ordering::Release);
     orig(self_obj, out, a2, a3);
 }
@@ -1052,16 +1095,18 @@ fn run_agent() -> Result<(), String> {
             SHOW_ORIG.store(next, Ordering::Release);
             ORIG_DIRTY.store(true, Ordering::Release);
         }
-        // геймпад работает без курсора: скрывает его тот же перехват окна, что и тач-режим
+        // Перехват окна: в тач-режиме включает долгий тап = ПКМ и скрытие курсора,
+        // а для геймпада даёт скрытие курсора при навигации крестовиной и золотой курсор на левом стике.
         if touch_mode || gamepad_mode {
-            let info = unsafe { crate::touch_win::install_touch_mode(flip_orig_from_input, log_line) };
-            log_line(&format!("тач-режим (iPad): {}", info));
+            let info = unsafe { crate::touch_win::install_touch_mode(touch_mode, flip_orig_from_input, log_line) };
+            log_line(&format!("ввод окна (тач={}): {}", touch_mode, info));
         }
         if gamepad_mode {
             let mono_static: &'static MonoApi = Box::leak(Box::new(mono));
             unsafe {
                 crate::focus_ui::install(mono_static, log_line);
             }
+            crate::overlay_win::spawn_overlay(log_line);
             crate::gamepad_win::spawn_gamepad(flip_orig_from_input, log_line);
         }
     }
@@ -1078,6 +1123,7 @@ fn run_agent() -> Result<(), String> {
         memo: vec![MemoSlot { hash: 0, len: u32::MAX, val: EMPTY }; MEMO_SIZE],
         str_cache: vec![StrSlot { off: EMPTY, handle: 0 }; STR_CACHE_CAP],
         str_count: 0,
+        dyn_cache: vec![DynSlot { hash: 0, len: u32::MAX, handle: 0 }; DYN_CACHE_SIZE],
         fit,
         font_fix,
         marquee,

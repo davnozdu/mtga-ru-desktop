@@ -65,6 +65,8 @@ type FnTypeGetObject = unsafe extern "C" fn(*mut MonoDomain, *mut MonoType) -> *
 type FnClassFromMonoType = unsafe extern "C" fn(*mut MonoType) -> *mut MonoClass;
 type FnClassIsAssignableFrom = unsafe extern "C" fn(*mut MonoClass, *mut MonoClass) -> c_int;
 type FnClassGetName = unsafe extern "C" fn(*mut MonoClass) -> *const c_char;
+type FnClassGetElementClass = unsafe extern "C" fn(*mut MonoClass) -> *mut MonoClass;
+type FnClassArrayElementSize = unsafe extern "C" fn(*mut MonoClass) -> i32;
 
 #[derive(Clone, Copy)]
 pub struct MonoApi {
@@ -103,6 +105,8 @@ pub struct MonoApi {
     pub class_from_mono_type: Option<FnClassFromMonoType>,
     pub class_is_assignable_from: Option<FnClassIsAssignableFrom>,
     pub class_get_name: Option<FnClassGetName>,
+    pub class_get_element_class: Option<FnClassGetElementClass>,
+    pub class_array_element_size: Option<FnClassArrayElementSize>,
 }
 
 #[cfg(windows)]
@@ -194,6 +198,8 @@ impl MonoApi {
             class_from_mono_type: get_sym(h, b"mono_class_from_mono_type\0"),
             class_is_assignable_from: get_sym(h, b"mono_class_is_assignable_from\0"),
             class_get_name: get_sym(h, b"mono_class_get_name\0"),
+            class_get_element_class: get_sym(h, b"mono_class_get_element_class\0"),
+            class_array_element_size: get_sym(h, b"mono_class_array_element_size\0"),
         })
     }
 

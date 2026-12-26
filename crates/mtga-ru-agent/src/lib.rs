@@ -12,6 +12,12 @@ pub mod proxy_win;
 mod focus_ui;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod gamepad_win;
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod nav_dirs;
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod smart_nav;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod overlay_win;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod touch_win;
 
@@ -32,3 +38,6 @@ pub unsafe extern "system" fn DllMain(
     }
     1
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod magnifier;

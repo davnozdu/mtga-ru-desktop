@@ -1,7 +1,7 @@
 {
   "name": "MTGA RU Native",
   "author": "davnozdu",
-  "flags": [],
+  "flags": ["root"],
   "api_version": 1,
   "publish": {
     "tags": ["translation", "mtga", "russian", "rust"],

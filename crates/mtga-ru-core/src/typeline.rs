@@ -1,27 +1,59 @@
 //! Fast, zero-allocation-on-miss MTG Type Line translator (e.g. `Legendary Creature - Human Warrior`
 //! -> `Легендарное Существо — Человек Воин`), preserving `<#RRGGBB>` color tags.
 
-fn lookup_card_type(w: &str) -> Option<&'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gender {
+    Masc,
+    Fem,
+    Neut,
+    Plural,
+}
+
+fn lookup_noun_type(w: &str) -> Option<(&'static str, Gender)> {
     Some(match w {
-        "Legendary" => "Легендарное",
-        "Basic" => "Базовая",
-        "Snow" => "Снежное",
-        "World" => "Мировое",
-        "Ongoing" => "Постоянное",
-        "Token" => "Фишка",
-        "Emblem" => "Эмблема",
-        "Creature" => "Существо",
-        "Artifact" => "Артефакт",
-        "Enchantment" => "Чары",
-        "Instant" => "Мгновенное заклинание",
-        "Sorcery" => "Волшебство",
-        "Land" => "Земля",
-        "Planeswalker" => "Planeswalker",
-        "Battle" => "Битва",
-        "Kindred" | "Tribal" => "Родовое",
-        "Dungeon" => "Подземелье",
-        "Plane" => "Мир",
-        "Scheme" => "Замысел",
+        "Token" => ("Фишка", Gender::Fem),
+        "Emblem" => ("Эмблема", Gender::Fem),
+        "Creature" => ("Существо", Gender::Neut),
+        "Artifact" => ("Артефакт", Gender::Masc),
+        "Enchantment" => ("Чары", Gender::Plural),
+        "Instant" => ("Мгновенное заклинание", Gender::Neut),
+        "Sorcery" => ("Волшебство", Gender::Neut),
+        "Land" => ("Земля", Gender::Fem),
+        "Planeswalker" => ("Planeswalker", Gender::Masc),
+        "Battle" => ("Битва", Gender::Fem),
+        "Dungeon" => ("Подземелье", Gender::Neut),
+        "Plane" => ("Мир", Gender::Masc),
+        "Scheme" => ("Замысел", Gender::Masc),
+        _ => return None,
+    })
+}
+
+fn lookup_supertype(w: &str, g: Gender) -> Option<&'static str> {
+    Some(match (w, g) {
+        ("Legendary", Gender::Masc) => "Легендарный",
+        ("Legendary", Gender::Fem) => "Легендарная",
+        ("Legendary", Gender::Neut) => "Легендарное",
+        ("Legendary", Gender::Plural) => "Легендарные",
+        ("Basic", Gender::Masc) => "Базовый",
+        ("Basic", Gender::Fem) => "Базовая",
+        ("Basic", Gender::Neut) => "Базовое",
+        ("Basic", Gender::Plural) => "Базовые",
+        ("Snow", Gender::Masc) => "Снежный",
+        ("Snow", Gender::Fem) => "Снежная",
+        ("Snow", Gender::Neut) => "Снежное",
+        ("Snow", Gender::Plural) => "Снежные",
+        ("World", Gender::Masc) => "Мировой",
+        ("World", Gender::Fem) => "Мировая",
+        ("World", Gender::Neut) => "Мировое",
+        ("World", Gender::Plural) => "Мировые",
+        ("Ongoing", Gender::Masc) => "Постоянный",
+        ("Ongoing", Gender::Fem) => "Постоянная",
+        ("Ongoing", Gender::Neut) => "Постоянное",
+        ("Ongoing", Gender::Plural) => "Постоянные",
+        ("Kindred" | "Tribal", Gender::Masc) => "Родовой",
+        ("Kindred" | "Tribal", Gender::Fem) => "Родовая",
+        ("Kindred" | "Tribal", Gender::Neut) => "Родовое",
+        ("Kindred" | "Tribal", Gender::Plural) => "Родовые",
         _ => return None,
     })
 }
@@ -333,14 +365,29 @@ pub fn translate_typeline(s: &str) -> Option<String> {
     };
 
     let left_words: Vec<&str> = left.split_whitespace().collect();
-    if left_words.is_empty() || left_words.len() > 4 {
+    if left_words.is_empty() || left_words.len() > 5 {
         return None;
     }
 
-    // Strict check: EVERY word on the left MUST be an official MTG supertype/card type
+    // Определяем род и число по последнему существительному-типу слева от тире
+    // (например, Legendary Artifact -> м.р., Legendary Land -> ж.р., Legendary Enchantment -> мн.ч.,
+    // Legendary Artifact Creature -> ср.р. по «Существо»).
+    let head_gender = left_words
+        .iter()
+        .rev()
+        .find_map(|w| lookup_noun_type(w).map(|(_, g)| g))
+        .unwrap_or(Gender::Neut);
+
+    // Строгая проверка: КАЖДОЕ слово слева обязано быть официальным супертипом или типом карты MTG
     let mut left_ru = Vec::with_capacity(left_words.len());
     for w in &left_words {
-        left_ru.push(lookup_card_type(w)?);
+        if let Some((noun_ru, _)) = lookup_noun_type(w) {
+            left_ru.push(noun_ru);
+        } else if let Some(sup_ru) = lookup_supertype(w, head_gender) {
+            left_ru.push(sup_ru);
+        } else {
+            return None;
+        }
     }
 
     let mut result = left_ru.join(" ");
@@ -383,6 +430,22 @@ mod tests {
         assert_eq!(
             translate_typeline("Instant"),
             Some("Мгновенное заклинание".into())
+        );
+        assert_eq!(
+            translate_typeline("Legendary Artifact"),
+            Some("Легендарный Артефакт".into())
+        );
+        assert_eq!(
+            translate_typeline("Legendary Enchantment — Shrine"),
+            Some("Легендарные Чары — Святилище".into())
+        );
+        assert_eq!(
+            translate_typeline("Basic Snow Land - Forest"),
+            Some("Базовая Снежная Земля — Лес".into())
+        );
+        assert_eq!(
+            translate_typeline("Legendary Artifact Creature — Phyrexian Golem"),
+            Some("Легендарное Артефакт Существо — Фирексиец Голем".into())
         );
         // Normal sentences must NOT match
         assert_eq!(translate_typeline("Draw a card."), None);

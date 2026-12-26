@@ -3,7 +3,7 @@
 //! 100% compatible with `mtga-ru-launcher` (Android) and `dict_format.h`.
 //! Zero-copy `mmap` / `MapViewOfFile` friendly: O(1) hash table probes on UTF-16 slices.
 
-use regex::{Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 
 pub const MAGIC: u32 = 0x5552_544D; // "MTRU"
 pub const VERSION: u32 = 1;
@@ -194,6 +194,7 @@ pub struct Dict {
     norm_ptr: *const Entry,
     pool_ptr: *const u8,
     rx: Vec<CompiledRx>,
+    rx_set: Option<RegexSet>,
     rx_bad: usize,
 }
 
@@ -261,9 +262,11 @@ impl Dict {
             norm_ptr,
             pool_ptr,
             rx: Vec::with_capacity(header.rx_count as usize + BUILTIN_RX.len()),
+            rx_set: None,
             rx_bad: 0,
         };
 
+        let mut set_pats = Vec::with_capacity(header.rx_count as usize + BUILTIN_RX.len());
         let rx_ptr = base.add(header.rx_off as usize) as *const RxPair;
         for i in 0..header.rx_count as usize {
             let rp = core::ptr::read_unaligned(rx_ptr.add(i));
@@ -274,21 +277,33 @@ impl Dict {
             let pat = String::from_utf16_lossy(dict.pool_str(rp.pattern));
             let rep = String::from_utf16_lossy(dict.pool_str(rp.replace));
             match RegexBuilder::new(&pat).size_limit(2 * 1024 * 1024).build() {
-                Ok(re) => dict.rx.push(CompiledRx {
-                    re,
-                    repl: convert_replacement(&rep),
-                }),
+                Ok(re) => {
+                    set_pats.push(pat);
+                    dict.rx.push(CompiledRx {
+                        re,
+                        repl: convert_replacement(&rep),
+                    });
+                }
                 Err(_) => dict.rx_bad += 1,
             }
         }
 
         for &(pat, rep) in BUILTIN_RX {
             if let Ok(re) = RegexBuilder::new(pat).case_insensitive(true).build() {
+                set_pats.push(format!("(?i){}", pat));
                 dict.rx.push(CompiledRx {
                     re,
                     repl: rep.to_string(),
                 });
             }
+        }
+
+        if !set_pats.is_empty() {
+            dict.rx_set = RegexSetBuilder::new(&set_pats)
+                .size_limit(16 * 1024 * 1024)
+                .dfa_size_limit(16 * 1024 * 1024)
+                .build()
+                .ok();
         }
 
         Ok(dict)
@@ -340,7 +355,15 @@ impl Dict {
         EMPTY
     }
 
+    #[inline]
     pub fn translate(&self, s: &[u16], norm_buf: &mut Vec<u16>) -> TranslateResult {
+        if s.is_empty() || s.len() > MAX_LEN {
+            return TranslateResult::None;
+        }
+        self.translate_hashed(s, fnv1a_u16(s), norm_buf)
+    }
+
+    pub fn translate_hashed(&self, s: &[u16], exact_hash: u64, norm_buf: &mut Vec<u16>) -> TranslateResult {
         if s.is_empty() || s.len() > MAX_LEN {
             return TranslateResult::None;
         }
@@ -358,7 +381,7 @@ impl Dict {
             return TranslateResult::None;
         }
 
-        let mut val = Self::probe(self.exact_ptr, self.header.exact_cap, fnv1a_u16(s));
+        let mut val = Self::probe(self.exact_ptr, self.header.exact_cap, exact_hash);
         if val == EMPTY {
             normalize_u16(s, norm_buf);
             if !norm_buf.is_empty() {
@@ -380,6 +403,18 @@ impl Dict {
             }
         }
         if self.rx.is_empty() {
+            return TranslateResult::None;
+        }
+
+        // Однопроходный DFA (RegexSet) проверяет все регулярки разом за O(N) вместо цикла по сотне паттернов
+        if let Some(set) = &self.rx_set {
+            if let Some(idx) = set.matches(&u8s).into_iter().next() {
+                let item = &self.rx[idx];
+                let replaced = item.re.replace(&u8s, item.repl.as_str());
+                if replaced.as_ref() != u8s.as_str() {
+                    return TranslateResult::Dynamic(replaced.into_owned());
+                }
+            }
             return TranslateResult::None;
         }
 

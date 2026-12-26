@@ -3,6 +3,7 @@ import { callable, definePlugin, openFilePicker } from "@decky/api";
 import {
   ButtonItem,
   ConfirmModal,
+  DropdownItem,
   Field,
   PanelSection,
   PanelSectionRow,
@@ -90,6 +91,13 @@ const setFlags = callable<
   ActionResult
 >("set_flags");
 const setShowOrig = callable<[enabled: boolean], ActionResult>("set_show_orig");
+interface UiOptions {
+  magnifier: "auto" | "on" | "off";
+  hints: boolean;
+  rumble: boolean;
+}
+const getUiOptions = callable<[], UiOptions>("get_ui_options");
+const setUiOption = callable<[name: string, value: string | boolean], ActionResult>("set_ui_option");
 const validatePack = callable<[], ActionResult>("validate_pack");
 const llmStart = callable<[only_missing: boolean], ActionResult>("llm_start");
 const llmStop = callable<[], ActionResult>("llm_stop");
@@ -100,6 +108,17 @@ function Content() {
   const [st, setSt] = useState<StatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [ui, setUi] = useState<UiOptions | null>(null);
+
+  useEffect(() => {
+    getUiOptions().then(setUi).catch(() => setUi(null));
+  }, []);
+
+  const changeUi = async (name: keyof UiOptions, value: string | boolean) => {
+    const res = await setUiOption(name, value);
+    if (res.error) setNotice(`Ошибка: ${res.error}`);
+    setUi(await getUiOptions());
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -400,13 +419,46 @@ function Content() {
         </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField
-            label="Геймпад (крестовина + XYAB)"
-            description="Крестовина = рука/стол/меню, стик = курсор, A=клик, X=карта, Y=Space, B=Esc, LB=Z, RB=Pass, Back=РУ↔EN"
+            label="Геймпад (ROG Ally / Steam Deck)"
+            description="Л.стик и крестовина = золотая рамка (без курсора мыши!), A+Л.стик = перетаскивание, П.стик = скролл, A = клик/разыграть, X = карта, Y = Space, B = назад (2×B = Главная), LB = рука↔поле, RB = главная кнопка, LT/RT/L3/R3 = контроль/пас/Z, View = РУ↔EN (View+стик = курсор)"
             checked={st.gamepad_mode}
             disabled={busy}
             onChange={(v) => run(() => setFlags(st.fit, st.font_fix, st.marquee, st.original, st.touch_mode, v))}
           />
         </PanelSectionRow>
+        {ui && (
+          <>
+            <PanelSectionRow>
+              <DropdownItem
+                label="Лупа для карт"
+                description="Крупная карта по кнопке X. Авто: включена на экране приставки, выключена на телевизоре и в очках"
+                rgOptions={[
+                  { data: "auto", label: "Авто" },
+                  { data: "on", label: "Включена" },
+                  { data: "off", label: "Выключена" },
+                ]}
+                selectedOption={ui.magnifier}
+                onChange={(o) => changeUi("magnifier", o.data)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label="Подсказки кнопок"
+                description="Плашка под рамкой (View+X)"
+                checked={ui.hints}
+                onChange={(v) => changeUi("hints", v)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label="Вибрация"
+                description="Толчок, когда игра ждёт вашего решения (View+LB)"
+                checked={ui.rumble}
+                onChange={(v) => changeUi("rumble", v)}
+              />
+            </PanelSectionRow>
+          </>
+        )}
         <PanelSectionRow>
           <ToggleField
             label="Фикс кириллицы (RU шрифт)"

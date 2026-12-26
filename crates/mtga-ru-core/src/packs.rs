@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compiler::{self, CompileStats};
 use crate::dict::{
-    DEFAULT_FLAGS, FLAG_FIT, FLAG_FONT_FIX, FLAG_GAMEPAD, FLAG_MARQUEE, FLAG_ORIGINAL, FLAG_TOUCH,
+    FLAG_FIT, FLAG_FONT_FIX, FLAG_GAMEPAD, FLAG_MARQUEE, FLAG_ORIGINAL, FLAG_TOUCH,
 };
 use crate::llm::LlmConfig;
 
@@ -75,8 +75,8 @@ impl Default for AppConfig {
             font_fix: true,
             marquee: false,
             original: true,
-            touch_mode: cfg!(target_os = "linux"), // On SteamOS (Steam Deck / ROG Ally), touch mode enabled by default
-            gamepad_mode: cfg!(target_os = "linux"), // On SteamOS, native gamepad (D-Pad + XYAB) enabled by default
+            touch_mode: cfg!(target_os = "linux"), // На SteamOS тач-режим включён по умолчанию
+            gamepad_mode: cfg!(any(target_os = "linux", target_os = "windows")), // ROG Ally / Steam Deck / Xbox (на ПК не мешает мыши)
             show_orig: false,
             dict_sync_url: default_sync_url(),
             dict_sync_token: String::new(),
@@ -95,7 +95,7 @@ impl AppConfig {
         if self.original { f |= FLAG_ORIGINAL; }
         if self.touch_mode { f |= FLAG_TOUCH; }
         if self.gamepad_mode { f |= FLAG_GAMEPAD; }
-        if f == 0 { DEFAULT_FLAGS } else { f }
+        f
     }
 }
 
@@ -270,7 +270,9 @@ impl PackStore {
                 report: if report.rejected() > 0 { report.text() } else { String::new() },
             },
         );
-        if activate || self.config.active_pack.is_empty() { self.config.active_pack = slug.clone(); }
+        if activate || self.config.active_pack.is_empty() || self.active_dict_bin().is_none() {
+            self.config.active_pack = slug.clone();
+        }
         self.rebuild_pack(&slug, port, game_dir)?;
         Ok(self.config.packs.get(&slug).cloned().unwrap())
     }
