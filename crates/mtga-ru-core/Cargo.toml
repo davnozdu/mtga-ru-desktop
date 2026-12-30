@@ -13,7 +13,7 @@ full = ["dep:zip", "dep:serde", "dep:serde_json", "dep:indexmap", "dep:rusqlite"
 
 [dependencies]
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true, features = ["preserve_order"] }
 indexmap = { version = "2", optional = true, features = ["serde"] }
