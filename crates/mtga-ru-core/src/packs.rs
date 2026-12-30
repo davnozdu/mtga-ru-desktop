@@ -61,9 +61,12 @@ pub fn default_sync_url() -> String {
         .to_string()
 }
 
-pub const DEFAULT_PACKS: [(&str, &str, &str); 2] = [
+/// Словари проекта: все лежат в одном релизе `dict-master` и ставятся отдельными переводами.
+pub const DEFAULT_PACKS: [(&str, &str, &str); 4] = [
     ("dict-master", "dict-master.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip"),
-    ("dict-claude", "dict-claude.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip"),
+    ("dict-claude", "dict-claude.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-claude.zip"),
+    ("dict-gpt", "dict-gpt.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-gpt.zip"),
+    ("dict-gemini", "dict-gemini.zip", "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-gemini.zip"),
 ];
 
 impl Default for AppConfig {

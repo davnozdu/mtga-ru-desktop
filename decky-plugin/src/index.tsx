@@ -39,6 +39,7 @@ interface StatusResponse {
     launch_options_ok: boolean;
   };
   active_pack: string;
+  auto_master?: boolean;
   packs: PackMeta[];
   fit: boolean;
   font_fix: boolean;
@@ -82,8 +83,13 @@ const selectPack = callable<[slug: string], ActionResult>("select_pack");
 const rebuildPack = callable<[], ActionResult>("rebuild_pack");
 const syncDict = callable<[merge: boolean], ActionResult>("sync_dict");
 const syncDictUrl = callable<[url: string], ActionResult>("sync_dict_url");
-const DICT_MASTER = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip";
-const DICT_CLAUDE = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip";
+const DICT_BASE = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/";
+const DICTS = [
+  { file: "dict-master.zip", label: "Мастер-словарь" },
+  { file: "dict-claude.zip", label: "Словарь от Claude" },
+  { file: "dict-gpt.zip", label: "Словарь от ChatGPT" },
+  { file: "dict-gemini.zip", label: "Словарь от Gemini" },
+];
 // журнал открывается во встроенном браузере Steam поверх игры
 const openJournal = (live: boolean) => Navigation.NavigateToExternalWeb(`http://127.0.0.1:8738/journal${live ? "?live=1" : ""}`);
 const setFlags = callable<
@@ -157,7 +163,10 @@ function Content() {
     try {
       const u = await checkUpdate();
       if (u.error) setNotice(`Ошибка: ${u.error}`);
-      else if (u.available) setNotice(`Доступна новая версия v${u.latest} (текущая v${u.current})`);
+      else if (u.available)
+        setNotice(
+          `Доступна новая версия v${u.latest} (текущая v${u.current}). Скачайте mtga-ru-steamos-decky.zip со страницы github.com/davnozdu/mtga-ru-desktop/releases/latest и установите: Decky → шестерёнка → Developer → Install Plugin from ZIP. Настройки и переводы сохранятся.`
+        );
       else setNotice(`Установлена последняя версия v${u.current}`);
     } finally {
       setBusy(false);
@@ -321,6 +330,11 @@ function Content() {
       </PanelSection>
 
       <PanelSection title="Переводы и архивы">
+        {st.auto_master && (
+          <PanelSectionRow>
+            <Field label="Загружаю словари…" description="Идёт сама, один раз. Готовые появляются в списке, играть можно уже с первым" />
+          </PanelSectionRow>
+        )}
         {st.packs.map((p) => (
           <PanelSectionRow key={p.slug}>
             <ButtonItem
@@ -340,17 +354,17 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
 
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDictUrl(DICT_MASTER), "Скачиваю мастер-словарь...")}>
-            ☁ Мастер-словарь (dict-master)
-          </ButtonItem>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => run(() => syncDictUrl(DICT_CLAUDE), "Скачиваю словарь от Claude...")}>
-            ☁ Словарь от Claude (dict-claude)
-          </ButtonItem>
-        </PanelSectionRow>
+        {DICTS.map((d) => (
+          <PanelSectionRow key={d.file}>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              onClick={() => run(() => syncDictUrl(DICT_BASE + d.file), `Скачиваю: ${d.label}...`)}
+            >
+              ☁ Обновить: {d.label}
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
 
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={busy} onClick={() => run(rebuildPack, "Пересборка dict.bin...")}>

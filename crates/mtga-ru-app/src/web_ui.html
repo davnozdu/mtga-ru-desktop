@@ -83,10 +83,12 @@
     <label>Какой словарь скачивать:</label>
     <select id="dict-src" onchange="pickDict()">
       <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip">Мастер-словарь (dict-master)</option>
-      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip">Словарь от Claude (dict-claude)</option>
+      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-claude.zip">Словарь от Claude (dict-claude)</option>
+      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-gpt.zip">Словарь от ChatGPT (dict-gpt)</option>
+      <option value="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-gemini.zip">Словарь от Gemini (dict-gemini)</option>
       <option value="custom">Свой адрес…</option>
     </select>
-    <div class="small">Оба словаря ставятся отдельными переводами — переключаться между ними можно в списке ниже.</div>
+    <div class="small">Все четыре словаря скачиваются сами при первом запуске и ставятся отдельными переводами. Нужный выбирается в списке ниже. Кнопка «Скачать выбранный словарь» обновляет его до свежей версии.</div>
     <label>URL архива словаря (GitHub Release, свой сервер или http://IP:8738/api/export.zip):</label>
     <input id="sync-url" placeholder="https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip">
     <label>Токен доступа (опционально, для приватного репозитория/сервера):</label>

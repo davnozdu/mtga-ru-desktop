@@ -835,11 +835,9 @@ class Plugin:
         return self._call("POST", "/api/sync/pull", {"merge": merge})
 
     async def sync_dict_url(self, url: str) -> Dict[str, Any]:
-        """Скачать конкретный словарь (мастер или от Claude) отдельным переводом."""
-        allowed = (
-            "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/dict-master.zip",
-            "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-claude/dict-claude.zip",
-        )
+        """Скачать или обновить конкретный словарь проекта отдельным переводом."""
+        base = "https://github.com/davnozdu/mtga-ru-launcher/releases/download/dict-master/"
+        allowed = tuple(f"{base}dict-{n}.zip" for n in ("master", "claude", "gpt", "gemini"))
         if url not in allowed:
             return {"ok": False, "error": "Неизвестный словарь"}
         return self._call("POST", "/api/sync/pull", {"url": url, "merge": False})

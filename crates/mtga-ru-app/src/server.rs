@@ -695,7 +695,7 @@ fn llm_stamp() -> String {
     format!("{:04}{:02}{:02}-{:02}{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
 }
 
-/// Идёт автоматическая загрузка мастер-словаря (первый запуск).
+/// Идёт автоматическая загрузка словарей проекта (первый запуск).
 static AUTO_MASTER: AtomicBool = AtomicBool::new(false);
 
 pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) -> Result<(), String> {
@@ -713,7 +713,23 @@ pub fn run_server(bind: &str, port: u16, data_dir: PathBuf, exe_dir: PathBuf) ->
 
     crate::journal::on_start(&state.store.lock().unwrap().data_dir.clone());
 
-    // Оба словаря поставляются отдельно. Уже выбранный перевод сохраняется.
+    // Программа обновилась — обновляем агент и в папке игры (macOS делает это перед запуском игры).
+    #[cfg(not(target_os = "macos"))]
+    {
+        let store = state.store.lock().unwrap();
+        if let (Some(gdir), Some(agent)) = (
+            patcher::find_game_dir(Some(&store.config.custom_game_dir)),
+            patcher::find_bundled_agent(&state.exe_dir),
+        ) {
+            match patcher::refresh_dll(&gdir, &agent) {
+                Ok(true) => println!("winhttp.dll в папке игры обновлена"),
+                Ok(false) => {}
+                Err(e) => eprintln!("{}", e),
+            }
+        }
+    }
+
+    // Все словари проекта ставятся отдельными переводами. Уже выбранный перевод сохраняется.
     {
         let st = state.clone();
         let need = st.store.lock().map(|s| {

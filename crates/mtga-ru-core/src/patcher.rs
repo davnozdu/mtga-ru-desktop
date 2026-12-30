@@ -478,7 +478,31 @@ pub fn install_patch(
     Ok(notes.join(". "))
 }
 
-/// macOS: before launch, put the bundled agent into runtime/ if missing or different (app update)
+/// После обновления программы меняет в папке игры старую `winhttp.dll` на новую, чтобы не нажимать
+/// «Пропатчить игру» ещё раз. Не ставит патч туда, где его нет, и не трогает чужую DLL (BepInEx).
+/// `Ok(true)` — файл заменён.
+pub fn refresh_dll(game_dir: &Path, bundled_agent: &Path) -> Result<bool, String> {
+    const MARK: &[u8] = b"mtga_ru.log";
+    let dst = game_dir.join("winhttp.dll");
+    let Ok(old) = fs::read(&dst) else { return Ok(false) };
+    if !old.windows(MARK.len()).any(|w| w == MARK) {
+        return Ok(false);
+    }
+    let new = fs::read(bundled_agent).map_err(|e| format!("Не читается winhttp.dll: {}", e))?;
+    if new == old {
+        return Ok(false);
+    }
+    let tmp = game_dir.join("winhttp.dll.tmp");
+    fs::copy(bundled_agent, &tmp).map_err(|e| format!("Не удалось обновить winhttp.dll: {}", e))?;
+    fs::rename(&tmp, &dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Не удалось обновить winhttp.dll (закройте игру): {}", e)
+    })?;
+    Ok(true)
+}
+
+/// Before launch: Windows / Linux — refresh `winhttp.dll` (see `refresh_dll`).
+/// macOS: put the bundled agent into runtime/ if missing or different (app update)
 /// and deploy the active dictionary if it is not there yet.
 pub fn ensure_runtime(
     game_dir: &Path,
@@ -489,6 +513,9 @@ pub fn ensure_runtime(
     port: u32,
 ) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
+        if let Some(src) = bundled_agent {
+            refresh_dll(game_dir, src)?;
+        }
         return Ok(());
     }
     let ru = runtime_ru_dir(game_dir, data_dir);
@@ -614,4 +641,30 @@ pub fn launch_game(game_dir: &Path, data_dir: &Path) -> Result<String, String> {
         .or_else(|_| Command::new("xdg-open").arg(format!("steam://rungameid/{}", MTGA_STEAM_APPID)).spawn());
     status.map_err(|e| format!("Не удалось запустить MTGA через Steam: {}", e))?;
     Ok("Запуск MTG Arena через Steam...".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_dll_updates_only_our_agent() {
+        let d = std::env::temp_dir().join(format!("mtga-ru-refresh-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (dll, src) = (d.join("winhttp.dll"), d.join("bundled.dll"));
+        fs::write(&src, b"new mtga_ru.log").unwrap();
+        // патча нет — не ставим
+        assert_eq!(refresh_dll(&d, &src), Ok(false));
+        assert!(!dll.exists());
+        // чужая DLL (BepInEx) — не трогаем
+        fs::write(&dll, b"doorstop").unwrap();
+        assert_eq!(refresh_dll(&d, &src), Ok(false));
+        assert_eq!(fs::read(&dll).unwrap(), b"doorstop");
+        // наша старая — меняем, второй раз не переписываем
+        fs::write(&dll, b"old mtga_ru.log").unwrap();
+        assert_eq!(refresh_dll(&d, &src), Ok(true));
+        assert_eq!(fs::read(&dll).unwrap(), b"new mtga_ru.log");
+        assert_eq!(refresh_dll(&d, &src), Ok(false));
+        let _ = fs::remove_dir_all(&d);
+    }
 }

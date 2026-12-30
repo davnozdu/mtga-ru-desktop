@@ -28,7 +28,7 @@ jobs:
           Copy-Item target/x86_64-pc-windows-msvc/release/mtga_ru.dll dist/windows/winhttp.dll
           Copy-Item target/x86_64-pc-windows-msvc/release/mtga_ru.dll dist/winhttp-artifact/winhttp.dll
           Copy-Item target/x86_64-pc-windows-msvc/release/mtga-ru.exe dist/windows/mtga-ru.exe
-          Copy-Item README.md dist/windows/README.md
+          Copy-Item README.md, docs/INSTALL.md, docs/GAMEPAD.md dist/windows/
           Compress-Archive -Path dist/windows/* -DestinationPath dist/mtga-ru-windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -69,10 +69,18 @@ jobs:
           cp decky-plugin/bin/winhttp.dll decky-plugin/bin/mtga-ru stage/mtga-ru-decky/bin/
           cp -r decky-plugin/dist/* stage/mtga-ru-decky/dist/
           (cd stage && zip -qr ../dist/mtga-ru-steamos-decky.zip mtga-ru-decky)
+      - name: Package mtga-ru-steamos-kit.zip (plugin + installer + docs)
+        run: |
+          mkdir -p kit/mtga-ru-steamos
+          cp dist/mtga-ru-steamos-decky.zip scripts/install_steamos.sh docs/INSTALL.md docs/GAMEPAD.md kit/mtga-ru-steamos/
+          chmod +x kit/mtga-ru-steamos/install_steamos.sh
+          (cd kit && zip -qr ../dist/mtga-ru-steamos-kit.zip mtga-ru-steamos)
       - uses: actions/upload-artifact@v4
         with:
           name: release-steamos
-          path: dist/mtga-ru-steamos-decky.zip
+          path: |
+            dist/mtga-ru-steamos-decky.zip
+            dist/mtga-ru-steamos-kit.zip
       - name: Build portable Linux (static musl) mtga-ru-linux-x64.tar.gz
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
@@ -108,7 +116,7 @@ jobs:
       - name: Generate version.json with SHA-256 checksums
         run: |
           mkdir -p out
-          cp artifacts/release-steamos/mtga-ru-steamos-decky.zip out/
+          cp artifacts/release-steamos/*.zip out/
           cp artifacts/release-macos/mtga-ru-macos.zip out/
           cp artifacts/release-windows/mtga-ru-windows-x64.zip out/
           cp artifacts/release-linux/mtga-ru-linux-x64.tar.gz out/
@@ -149,6 +157,9 @@ jobs:
           }
           JSON
           cat out/version.json
+          # описание релиза: docs/releases/<тег>.md, если есть
+          NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ -f "$NOTES" ]]; then cp "$NOTES" notes.md; else : > notes.md; fi
       - uses: actions/upload-artifact@v4
         with:
           name: mtga-ru-all-platforms
@@ -158,6 +169,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: out/*
+          body_path: notes.md
           generate_release_notes: true
           # бета (тег v1.6.0-beta.1 и т.п.) — пре-релиз, не «последний»: автообновление её не ставит
           prerelease: ${{ contains(github.ref_name, '-') }}

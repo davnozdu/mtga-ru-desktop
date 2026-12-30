@@ -810,6 +810,7 @@ class Overlay:
             c_void_p, c_ulong, c_ulong, c_void_p, c_int, c_int, c_uint, c_uint, c_int, c_int
         ]
         x11.XFlush.argtypes = [c_void_p]
+        x11.XSync.argtypes = [c_void_p, c_int]
         x11.XPending.argtypes = [c_void_p]
         x11.XPending.restype = c_int
         x11.XNextEvent.argtypes = [c_void_p, POINTER(XEvent)]
@@ -862,6 +863,7 @@ class Overlay:
 
         self.gc = x11.XCreateGC(self.dpy, self.win, 0, None)
         self.mapped = False
+        self.used = False  # окно хоть раз показывалось
         self.drawn = None
         self.hint_rect = None
         self._ev = XEvent()
@@ -927,9 +929,12 @@ class Overlay:
     def show(self, on: bool) -> None:
         if on and not self.mapped:
             self.x11.XMapWindow(self.dpy, self.win)
-            self.mapped = True
+            self.mapped = self.used = True
         elif not on and self.mapped:
+            # gamescope держит на экране последний кадр скрытого окна: сначала он должен получить пустой
             self.clear()
+            self.x11.XSync(self.dpy, 0)
+            time.sleep(0.06)
             self.x11.XUnmapWindow(self.dpy, self.win)
             self.mapped = False
         self.x11.XFlush(self.dpy)
@@ -1010,7 +1015,9 @@ def main() -> None:
         return
 
     path = sys.argv[1]
-    last_seq = None
+    # В файле могла остаться рамка прошлого запуска игры — её не показываем
+    old = read_focus(path)
+    last_seq = old[0] if old else None
     cur = None
     src = dst = None
     hint = 0
@@ -1039,9 +1046,10 @@ def main() -> None:
             else:
                 cur = src = dst = None
                 ov.show(False)
-        if not alive and ov.mapped:
-            cur = src = dst = None
+        if not alive and ov.used:
+            # Игра закрыта: выходим, чтобы окно исчезло вместе с последним кадром. Плагин запустит оверлей заново
             ov.show(False)
+            return
 
         idle = now - fly_t0 if dst else 0.0
         if dst and idle >= HIDE_SEC:

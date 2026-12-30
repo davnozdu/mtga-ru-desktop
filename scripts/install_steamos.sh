@@ -21,6 +21,12 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 ZIP_FILE="${1:-}"
+# Запуск из комплекта mtga-ru-steamos-kit.zip: плагин лежит рядом со скриптом
+SELF="${BASH_SOURCE[0]:-}"
+if [ -z "${ZIP_FILE}" ] && [ -f "${SELF}" ]; then
+    NEAR="$(cd "$(dirname "${SELF}")" && pwd)/mtga-ru-steamos-decky.zip"
+    if [ -f "${NEAR}" ]; then ZIP_FILE="${NEAR}"; fi
+fi
 if [ -z "${ZIP_FILE}" ] || [ ! -f "${ZIP_FILE}" ]; then
     ZIP_FILE="${TMP_DIR}/mtga-ru-steamos-decky.zip"
     echo "Скачиваю последний релиз ${REPO}..."
